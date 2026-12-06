@@ -14,6 +14,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY db ./db
+COPY web ./web
+COPY brand ./brand
 USER node
 EXPOSE 3000
 # Aplica migrations pendentes e sobe a API (uma instância no MVP).

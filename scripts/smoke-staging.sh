@@ -11,6 +11,10 @@ J='content-type: application/json'
 step() { echo "== $*"; }
 fail() { echo "::error::$*"; exit 1; }
 
+step "Site da cliente no ar"
+curl -sf "${API_URL}/" | grep -q "VERAZ" || fail "site não respondeu"
+curl -sf -o /dev/null "${API_URL}/brand/veraz-horizontal.svg" || fail "logo não respondeu"
+
 step "Horários livres nos próximos 14 dias"
 FROM=$(date -u +%F); TO=$(date -u -d '+14 days' +%F)
 SLOT=$(curl -sf "$API/clinics/$CLINIC/availability?service_id=$SERVICE&from=$FROM&to=$TO" | jq -c '.slots[0] // empty')
