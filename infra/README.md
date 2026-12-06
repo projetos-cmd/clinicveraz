@@ -17,3 +17,10 @@ Cria o acesso do GitHub à AWS **sem chave de acesso** (OIDC) e um alerta de cus
 O papel criado só pode ser assumido pelo GitHub Actions deste repositório, na branch `main`
 ou nos ambientes `staging`/`production`. Ele cria a infraestrutura da aplicação, mas não
 administra usuários nem consegue alterar o próprio acesso.
+
+## Atualizar a pilha de bootstrap
+
+Quando `infra/bootstrap-github-oidc.yaml` mudar: CloudFormation → pilha `clinicveraz-bootstrap` →
+**Atualizar pilha** → **Substituir o modelo existente** → upload do arquivo novo → manter os
+parâmetros → marcar a caixa do IAM → **Enviar**. O papel de publicação não consegue alterar a si
+mesmo, então essa atualização é sempre manual, feita pelo dono da conta.
