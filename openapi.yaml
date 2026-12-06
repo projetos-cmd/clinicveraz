@@ -1,0 +1,944 @@
+openapi: 3.1.0
+info:
+  title: Plataforma de Agendamento das Clínicas — API v1
+  version: 0.1.0
+  description: |
+    Contrato do MVP. Uma única API serve site/app (PWA), agente de IA no WhatsApp,
+    recepção e profissionais. Regras de agenda, sinal e experimentos valem igual em todo canal.
+
+    **Convenções**
+    - Dinheiro em centavos (`*_cents`, inteiro). Datas em ISO 8601 com fuso.
+    - `Idempotency-Key` obrigatório em todo POST que cria reserva, pagamento ou estorno.
+    - Erros seguem `application/problem+json` (RFC 9457) com `code` estável.
+    - Nenhuma resposta pública expõe dado de saúde de outro cliente.
+servers:
+  - url: https://api.staging.exemplo.com.br/v1
+    description: Staging
+  - url: https://api.exemplo.com.br/v1
+    description: Produção
+
+# Padrão: rotas públicas sem autenticação; rotas protegidas declaram a sua.
+security: []
+
+tags:
+  - name: Catálogo
+  - name: Disponibilidade
+  - name: Identificação
+  - name: Reservas
+  - name: Área do cliente
+  - name: Recepção
+  - name: Webhooks de entrada
+
+paths:
+  # ------------------------------------------------------------------
+  # Público
+  # ------------------------------------------------------------------
+  /clinics/{clinicId}:
+    get:
+      tags: [Catálogo]
+      summary: Dados públicos e política da clínica
+      operationId: getClinic
+      parameters: [{ $ref: '#/components/parameters/ClinicId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Clinic' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /clinics/{clinicId}/services:
+    get:
+      tags: [Catálogo]
+      summary: Serviços reserváveis online
+      operationId: listServices
+      parameters: [{ $ref: '#/components/parameters/ClinicId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Service' }
+
+  /clinics/{clinicId}/availability:
+    get:
+      tags: [Disponibilidade]
+      summary: Horários livres para um serviço
+      description: |
+        Calculado no servidor a partir da grade, exceções, reservas ativas e recursos
+        exigidos (profissional + sala + equipamento). A quantidade de horários exibida
+        pode variar conforme o experimento ativo para a unidade (`X-Session-Id` ou cliente).
+      operationId: getAvailability
+      parameters:
+        - $ref: '#/components/parameters/ClinicId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: service_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: Máximo de 31 dias após `from`.
+          schema: { type: string, format: date }
+        - name: professional_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service_id, timezone, slots]
+                properties:
+                  service_id: { type: string, format: uuid }
+                  timezone: { type: string, example: America/Sao_Paulo }
+                  slots:
+                    type: array
+                    items: { $ref: '#/components/schemas/Slot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /clinics/{clinicId}/leads:
+    post:
+      tags: [Identificação]
+      summary: Captura contato e consentimentos antes do pagamento
+      description: Primeiro passo do funil. Alimenta a recuperação de checkout se o cliente não concluir.
+      operationId: createLead
+      parameters:
+        - $ref: '#/components/parameters/ClinicId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LeadInput' }
+      responses:
+        '201':
+          description: Lead criado (ou atualizado pelo telefone)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lead' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /otp:
+    post:
+      tags: [Identificação]
+      summary: Envia código de verificação por WhatsApp (SMS como fallback)
+      operationId: sendOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone_e164]
+              properties:
+                phone_e164: { $ref: '#/components/schemas/Phone' }
+                channel: { type: string, enum: [whatsapp, sms], default: whatsapp }
+      responses:
+        '202': { description: Código enviado }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /otp/verify:
+    post:
+      tags: [Identificação]
+      summary: Valida o código e devolve token de sessão do cliente
+      operationId: verifyOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone_e164, code]
+              properties:
+                phone_e164: { $ref: '#/components/schemas/Phone' }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200':
+          description: Verificado
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_in, customer_id]
+                properties:
+                  access_token: { type: string }
+                  expires_in: { type: integer, example: 3600 }
+                  customer_id: { type: string, format: uuid }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /appointments:
+    post:
+      tags: [Reservas]
+      summary: Cria reserva em hold e devolve a cobrança do sinal
+      description: |
+        Segura o horário por `hold_ttl_minutes` da clínica. O Pix é emitido com a mesma
+        expiração. Se o horário foi tomado entre a consulta de disponibilidade e este
+        POST, responde 409 `slot_taken` com sugestões.
+      operationId: createAppointment
+      security: [{ customerToken: [] }, { serviceToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppointmentInput' }
+      responses:
+        '201':
+          description: Hold criado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppointmentWithPayment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: Horário indisponível
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/SlotTakenProblem' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /appointments/{appointmentId}:
+    get:
+      tags: [Reservas]
+      summary: Status da reserva (tela de confirmação, polling a cada 3 s enquanto em hold)
+      operationId: getAppointment
+      security: [{ customerToken: [] }, { serviceToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/AppointmentId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppointmentWithPayment' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /appointments/{appointmentId}/anamnesis:
+    get:
+      tags: [Reservas]
+      summary: Formulário de anamnese do serviço (versão vigente)
+      operationId: getAnamnesisForm
+      security: [{ customerToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/AppointmentId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnamnesisForm' }
+    post:
+      tags: [Reservas]
+      summary: Envia anamnese assinada
+      description: Obrigatória para serviços com `requires_anamnesis`. Respostas são cifradas e só o papel clínico as lê.
+      operationId: submitAnamnesis
+      security: [{ customerToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/AppointmentId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [form_id, answers, signature_accepted]
+              properties:
+                form_id: { type: string, format: uuid }
+                answers:
+                  type: object
+                  additionalProperties: true
+                signature_accepted: { type: boolean, const: true }
+      responses:
+        '204': { description: Recebida }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /appointments/{appointmentId}/reschedule:
+    post:
+      tags: [Reservas]
+      summary: Remarca mantendo a reserva e o pagamento
+      operationId: rescheduleAppointment
+      security: [{ customerToken: [] }, { staffToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starts_at]
+              properties:
+                starts_at: { type: string, format: date-time }
+                professional_id: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Remarcada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+        '409':
+          description: Horário indisponível
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/SlotTakenProblem' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /appointments/{appointmentId}/cancel:
+    post:
+      tags: [Reservas]
+      summary: Cancela e aplica a política de sinal da clínica
+      description: |
+        MVP: sinal devolvido no cancelamento (`refund_on_cancel`). A janela
+        (`cancel_window_hours`) ainda é decisão em aberto.
+      operationId: cancelAppointment
+      security: [{ customerToken: [] }, { staffToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Cancelada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [appointment, refund]
+                properties:
+                  appointment: { $ref: '#/components/schemas/Appointment' }
+                  refund:
+                    oneOf:
+                      - $ref: '#/components/schemas/Refund'
+                      - type: 'null'
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /clinics/{clinicId}/waitlist:
+    post:
+      tags: [Reservas]
+      summary: Entra na fila de espera de um serviço
+      operationId: joinWaitlist
+      security: [{ customerToken: [] }, { serviceToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/ClinicId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [service_id, window_start, window_end]
+              properties:
+                service_id: { type: string, format: uuid }
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+      responses:
+        '201': { description: Na fila }
+
+  # ------------------------------------------------------------------
+  # Área do cliente
+  # ------------------------------------------------------------------
+  /me/appointments:
+    get:
+      tags: [Área do cliente]
+      summary: Reservas do cliente autenticado
+      operationId: listMyAppointments
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Appointment' }
+
+  /me/consents:
+    get:
+      tags: [Área do cliente]
+      summary: Consentimentos vigentes
+      operationId: listMyConsents
+      security: [{ customerToken: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Consent' }
+    patch:
+      tags: [Área do cliente]
+      summary: Concede ou revoga consentimentos (efeito imediato nos canais)
+      operationId: updateMyConsents
+      security: [{ customerToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [changes]
+              properties:
+                changes:
+                  type: array
+                  items:
+                    type: object
+                    required: [purpose, granted]
+                    properties:
+                      purpose: { $ref: '#/components/schemas/ConsentPurpose' }
+                      granted: { type: boolean }
+      responses:
+        '200': { description: Atualizado }
+
+  # ------------------------------------------------------------------
+  # Recepção / gestão (staffToken com papel e escopo por clínica)
+  # ------------------------------------------------------------------
+  /admin/clinics/{clinicId}/agenda:
+    get:
+      tags: [Recepção]
+      summary: Agenda consolidada do dia ou semana
+      operationId: getAgenda
+      security: [{ staffToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ClinicId'
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+        - name: view
+          in: query
+          schema: { type: string, enum: [day, week], default: day }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Appointment' }
+
+  /admin/clinics/{clinicId}/appointments:
+    post:
+      tags: [Recepção]
+      summary: Reserva feita pela recepção (pode isentar o sinal com motivo)
+      operationId: createAppointmentByStaff
+      security: [{ staffToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ClinicId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AppointmentInput'
+                - type: object
+                  required: [customer_id]
+                  properties:
+                    customer_id: { type: string, format: uuid }
+                    deposit_waiver_reason:
+                      type: string
+                      description: Se informado, a reserva nasce confirmada sem cobrança de sinal.
+      responses:
+        '201':
+          description: Criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppointmentWithPayment' }
+        '409':
+          description: Horário indisponível
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/SlotTakenProblem' }
+
+  /admin/appointments/{appointmentId}/{transition}:
+    post:
+      tags: [Recepção]
+      summary: Transições de atendimento
+      description: |
+        - `check-in`: confirmed → in_service
+        - `complete`: in_service → completed (atualiza ciclo de retorno)
+        - `no-show`: confirmed → no_show
+        - `clinical-refusal`: profissional recusa por contraindicação; estorna o sinal integral
+      operationId: transitionAppointment
+      security: [{ staffToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/AppointmentId'
+        - name: transition
+          in: path
+          required: true
+          schema: { type: string, enum: [check-in, complete, no-show, clinical-refusal] }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 1000 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Appointment' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/payments/{paymentId}/refund:
+    post:
+      tags: [Recepção]
+      summary: Estorno total ou parcial
+      operationId: refundPayment
+      security: [{ staffToken: [] }]
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                amount_cents:
+                  type: integer
+                  minimum: 1
+                  description: Omitido = total restante.
+                reason: { type: string }
+      responses:
+        '201':
+          description: Estorno solicitado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refund' }
+
+  /admin/clinics/{clinicId}/ops-tasks:
+    get:
+      tags: [Recepção]
+      summary: Tarefas abertas da recepção (ex. lançar reserva no Clinicorp)
+      operationId: listOpsTasks
+      security: [{ staffToken: [] }]
+      parameters: [{ $ref: '#/components/parameters/ClinicId' }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpsTask' }
+
+  /admin/ops-tasks/{taskId}/done:
+    post:
+      tags: [Recepção]
+      summary: Marca tarefa como feita (com referência externa, se houver)
+      operationId: completeOpsTask
+      security: [{ staffToken: [] }]
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                external_ref:
+                  type: string
+                  description: ID do agendamento criado no Clinicorp.
+      responses:
+        '204': { description: Feita }
+
+  # ------------------------------------------------------------------
+  # Webhooks de entrada
+  # ------------------------------------------------------------------
+  /hooks/payments/mercadopago:
+    post:
+      tags: [Webhooks de entrada]
+      summary: Notificação do Mercado Pago
+      description: |
+        Valida assinatura (`x-signature`), deduplica por id do evento, responde 200
+        imediatamente e processa de forma assíncrona consultando o pagamento na API do MP.
+      operationId: mercadoPagoWebhook
+      security: []
+      parameters:
+        - name: x-signature
+          in: header
+          required: true
+          schema: { type: string }
+        - name: x-request-id
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200': { description: Recebido }
+        '401': { description: Assinatura inválida }
+
+  /hooks/messaging/{provider}:
+    post:
+      tags: [Webhooks de entrada]
+      summary: Mensagens recebidas, status de entrega e opt-out do WhatsApp
+      operationId: messagingWebhook
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200': { description: Recebido }
+
+components:
+  securitySchemes:
+    customerToken:
+      type: http
+      scheme: bearer
+      description: Token curto emitido após OTP.
+    staffToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC com papéis owner, manager, reception, professional, clinical e escopo por clínica.
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: Credencial de serviço do agente de IA; escopo restrito à superfície pública.
+
+  parameters:
+    ClinicId:
+      name: clinicId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    AppointmentId:
+      name: appointmentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID gerado pelo cliente. Repetir a mesma chave devolve a mesma resposta.
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    SessionId:
+      name: X-Session-Id
+      in: header
+      required: false
+      description: Sessão anônima do navegador; unidade de experimento antes do OTP.
+      schema: { type: string, maxLength: 128 }
+
+  responses:
+    BadRequest:
+      description: Requisição inválida
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Não autenticado
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Não encontrado
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Transição de estado não permitida
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: Regra de negócio violada
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Limite de tentativas
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Phone:
+      type: string
+      pattern: '^\+[1-9][0-9]{7,14}$'
+      example: '+5511999990000'
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code:
+          type: string
+          description: Código estável para o front tratar.
+          enum:
+            - invalid_request
+            - unauthorized
+            - not_found
+            - slot_taken
+            - hold_expired
+            - invalid_transition
+            - anamnesis_required
+            - outside_cancel_window
+            - otp_invalid
+            - rate_limited
+        detail: { type: string }
+
+    SlotTakenProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            suggestions:
+              type: array
+              maxItems: 3
+              items: { $ref: '#/components/schemas/Slot' }
+
+    Clinic:
+      type: object
+      required: [id, name, timezone, policy]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        timezone: { type: string }
+        policy:
+          type: object
+          required: [deposit_pct, hold_ttl_minutes, refund_on_cancel]
+          properties:
+            deposit_pct: { type: integer, example: 20 }
+            hold_ttl_minutes: { type: integer, example: 15 }
+            refund_on_cancel: { type: boolean, example: true }
+            cancel_window_hours:
+              type: ['integer', 'null']
+
+    Service:
+      type: object
+      required: [id, name, duration_min, price_cents, deposit_cents, requires_anamnesis, requires_evaluation]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, example: Ácido hialurônico 1 ml }
+        description: { type: string }
+        duration_min: { type: integer, example: 45 }
+        price_cents: { type: integer, example: 150000 }
+        deposit_cents: { type: integer, example: 30000 }
+        requires_anamnesis: { type: boolean }
+        requires_evaluation: { type: boolean }
+
+    Slot:
+      type: object
+      required: [starts_at, ends_at, professional_id]
+      properties:
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        professional_id: { type: string, format: uuid }
+        professional_name: { type: string }
+
+    ConsentPurpose:
+      type: string
+      enum: [service, marketing_whatsapp, marketing_email, marketing_sms, group_sharing]
+
+    LeadInput:
+      type: object
+      required: [name, phone_e164, consents, terms_version]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        phone_e164: { $ref: '#/components/schemas/Phone' }
+        email: { type: string, format: email }
+        service_id: { type: string, format: uuid }
+        consents:
+          type: array
+          description: '`service` é obrigatório; marketing é opcional e separado.'
+          items: { $ref: '#/components/schemas/ConsentPurpose' }
+        terms_version: { type: string, example: '2026-11-v1' }
+        utm:
+          type: object
+          additionalProperties: { type: string }
+
+    Lead:
+      type: object
+      required: [id, stage]
+      properties:
+        id: { type: string, format: uuid }
+        stage: { type: string, enum: [captured, hold_created, converted, abandoned] }
+
+    AppointmentInput:
+      type: object
+      required: [clinic_id, service_id, professional_id, starts_at]
+      properties:
+        clinic_id: { type: string, format: uuid }
+        service_id: { type: string, format: uuid }
+        professional_id: { type: string, format: uuid }
+        starts_at: { type: string, format: date-time }
+        lead_id: { type: string, format: uuid }
+        payment_method:
+          type: string
+          enum: [pix, credit_card]
+          default: pix
+
+    AppointmentStatus:
+      type: string
+      enum: [hold, confirmed, in_service, completed, expired, canceled, no_show]
+
+    Appointment:
+      type: object
+      required: [id, clinic_id, service_id, professional_id, starts_at, ends_at, status, channel, price_cents, deposit_cents]
+      properties:
+        id: { type: string, format: uuid }
+        clinic_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        service_id: { type: string, format: uuid }
+        professional_id: { type: string, format: uuid }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        status: { $ref: '#/components/schemas/AppointmentStatus' }
+        channel: { type: string, enum: [site, whatsapp_agent, reception, professional] }
+        hold_expires_at:
+          type: ['string', 'null']
+          format: date-time
+        price_cents: { type: integer }
+        deposit_cents: { type: integer }
+        anamnesis_pending: { type: boolean }
+        external_sync:
+          type: string
+          enum: [pending, synced, manual_task, failed]
+
+    Payment:
+      type: object
+      required: [id, kind, amount_cents, status]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [deposit, balance, full] }
+        method: { type: string, enum: [pix, credit_card] }
+        amount_cents: { type: integer }
+        status: { type: string, enum: [pending, approved, rejected, expired, refunded, partially_refunded, charged_back] }
+        expires_at: { type: string, format: date-time }
+        pix:
+          type: object
+          properties:
+            qr_code: { type: string, description: Copia e cola }
+            qr_code_base64: { type: string }
+        checkout_url:
+          type: string
+          format: uri
+          description: Para cartão (Checkout do Mercado Pago).
+
+    AppointmentWithPayment:
+      allOf:
+        - $ref: '#/components/schemas/Appointment'
+        - type: object
+          properties:
+            payment:
+              oneOf:
+                - $ref: '#/components/schemas/Payment'
+                - type: 'null'
+
+    Refund:
+      type: object
+      required: [id, payment_id, amount_cents, status, reason]
+      properties:
+        id: { type: string, format: uuid }
+        payment_id: { type: string, format: uuid }
+        amount_cents: { type: integer }
+        status: { type: string, enum: [pending, approved, rejected] }
+        reason: { type: string }
+
+    AnamnesisForm:
+      type: object
+      required: [form_id, version, questions]
+      properties:
+        form_id: { type: string, format: uuid }
+        version: { type: integer }
+        questions:
+          type: array
+          items:
+            type: object
+            required: [key, label, type, required]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              type: { type: string, enum: [boolean, text, single_choice, multi_choice, date] }
+              options:
+                type: array
+                items: { type: string }
+              required: { type: boolean }
+
+    Consent:
+      type: object
+      required: [purpose, granted_at, terms_version]
+      properties:
+        purpose: { $ref: '#/components/schemas/ConsentPurpose' }
+        granted_at: { type: string, format: date-time }
+        terms_version: { type: string }
+
+    OpsTask:
+      type: object
+      required: [id, kind, due_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [clinicorp_create_booking, clinicorp_cancel_booking, attach_anamnesis]
+        appointment_id: { type: string, format: uuid }
+        summary:
+          type: string
+          example: 'Lançar no Clinicorp: Ana S., 01/12 10:00, Dra. X'
+        due_at: { type: string, format: date-time }

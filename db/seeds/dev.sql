@@ -1,0 +1,39 @@
+-- Seed de desenvolvimento (VERAZ, pagamento integral): 1 clínica, 2 profissionais, ácido hialurônico 1 ml.
+-- Preço é PLACEHOLDER (pendência aberta: definir preço real).
+BEGIN;
+
+INSERT INTO organization (id, name) VALUES
+  ('11111111-1111-1111-1111-111111111111', 'Grupo (dev)');
+
+INSERT INTO clinic (id, organization_id, name, deposit_pct, hold_ttl_minutes, external_system) VALUES
+  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Piloto (dev)', 100, 15, 'clinicorp');
+
+INSERT INTO professional (id, organization_id, name, council, council_number, council_uf) VALUES
+  ('33333333-3333-3333-3333-333333333331', '11111111-1111-1111-1111-111111111111', 'Dra. Ana (dev)', 'CRM', '000000', 'SP'),
+  ('33333333-3333-3333-3333-333333333332', '11111111-1111-1111-1111-111111111111', 'Dra. Bia (dev)', 'CRO', '000000', 'SP');
+
+INSERT INTO clinic_professional VALUES
+  ('22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333331'),
+  ('22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333332');
+
+INSERT INTO resource (id, clinic_id, type, name) VALUES
+  ('44444444-4444-4444-4444-444444444441', '22222222-2222-2222-2222-222222222222', 'room', 'Sala 1'),
+  ('44444444-4444-4444-4444-444444444442', '22222222-2222-2222-2222-222222222222', 'room', 'Sala 2');
+
+INSERT INTO service (id, clinic_id, name, category, duration_min, buffer_after_min, price_cents,
+                     requires_anamnesis, return_cycle_days, bookable_online) VALUES
+  ('55555555-5555-5555-5555-555555555555', '22222222-2222-2222-2222-222222222222',
+   'Ácido hialurônico 1 ml', 'injetavel', 45, 15, 150000, true, 270, true);
+
+INSERT INTO service_resource_requirement VALUES ('55555555-5555-5555-5555-555555555555', 'room', 1);
+INSERT INTO service_professional VALUES
+  ('55555555-5555-5555-5555-555555555555', '33333333-3333-3333-3333-333333333331'),
+  ('55555555-5555-5555-5555-555555555555', '33333333-3333-3333-3333-333333333332');
+
+-- Blocos fixos para o online (plano B Clinicorp): Ana ter/qui 09–12, Bia qua 14–18
+INSERT INTO schedule_template (clinic_id, resource_type, resource_id, weekday, start_time, end_time, valid_from) VALUES
+  ('22222222-2222-2222-2222-222222222222', 'professional', '33333333-3333-3333-3333-333333333331', 2, '09:00', '12:00', '2026-11-01'),
+  ('22222222-2222-2222-2222-222222222222', 'professional', '33333333-3333-3333-3333-333333333331', 4, '09:00', '12:00', '2026-11-01'),
+  ('22222222-2222-2222-2222-222222222222', 'professional', '33333333-3333-3333-3333-333333333332', 3, '14:00', '18:00', '2026-11-01');
+
+COMMIT;
