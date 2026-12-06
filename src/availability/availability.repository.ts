@@ -82,7 +82,7 @@ export class AvailabilityRepository {
    * Ocupações: appointment_slot ativos + schedule_exception, com 1 dia de folga
    * nas pontas para cobrir buffers.
    */
-  async load(clinic: ClinicRow, service: ServiceRow, fromLocal: string, toLocal: string, professionalId?: string): Promise<AvailabilityData> {
+  async load(clinic: ClinicRow, service: ServiceRow, fromLocal: string, toLocal: string, professionalId?: string, ignoreAppointmentId?: string): Promise<AvailabilityData> {
     const lo = DateTime.fromISO(fromLocal, { zone: clinic.timezone }).startOf('day').minus({ days: 1 }).toJSDate();
     const hi = DateTime.fromISO(toLocal, { zone: clinic.timezone }).startOf('day').plus({ days: 2 }).toJSDate();
 
@@ -125,11 +125,12 @@ export class AvailabilityRepository {
           `SELECT resource_id, lower(during) AS lo, upper(during) AS hi
              FROM appointment_slot
             WHERE active AND resource_id = ANY($1::uuid[]) AND during && tstzrange($2, $3)
+              AND ($5::uuid IS NULL OR appointment_id <> $5)
            UNION ALL
            SELECT resource_id, lower(during), upper(during)
              FROM schedule_exception
             WHERE clinic_id = $4 AND resource_id = ANY($1::uuid[]) AND during && tstzrange($2, $3)`,
-          [allIds, lo, hi, clinic.id],
+          [allIds, lo, hi, clinic.id, ignoreAppointmentId ?? null],
         )
       : [];
 

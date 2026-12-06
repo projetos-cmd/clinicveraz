@@ -33,8 +33,17 @@ export class AvailabilityService {
     return c;
   }
 
-  async slots(clinic: ClinicRow, service: ServiceRow, from: string, to: string, professionalId?: string, now = new Date(), minLeadMin?: number): Promise<AvailableSlot[]> {
-    const data = await this.repo.load(clinic, service, from, to, professionalId);
+  async slots(
+    clinic: ClinicRow,
+    service: ServiceRow,
+    from: string,
+    to: string,
+    professionalId?: string,
+    now = new Date(),
+    minLeadMin?: number,
+    ignoreAppointmentId?: string,
+  ): Promise<AvailableSlot[]> {
+    const data = await this.repo.load(clinic, service, from, to, professionalId, ignoreAppointmentId);
     return computeAvailability({
       now,
       timezone: clinic.timezone,

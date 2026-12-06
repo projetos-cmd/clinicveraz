@@ -19,7 +19,8 @@ export type ProblemCode =
   | 'forbidden'
   | 'conflict'
   | 'cancel_via_whatsapp'
-  | 'cancel_policy_outdated';
+  | 'cancel_policy_outdated'
+  | 'nothing_paid';
 
 export class ProblemException extends HttpException {
   constructor(
