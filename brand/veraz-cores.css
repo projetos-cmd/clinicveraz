@@ -1,0 +1,10 @@
+:root {
+  /* VERAZ Brandbook v1 · 60/30/10 */
+  --veraz-framboesa: #B0305A; /* território: capa, fachada, feed */
+  --veraz-creme: #FFF1EE;     /* informação: preço, procedimento, cuidados */
+  --veraz-vinho: #3A0F1E;     /* decisão: o ponto do V e o botão de agendar */
+  /* Peles reais: só fundos de foto, ilustração, detalhes. Nunca texto, nunca no lugar da framboesa */
+  --veraz-pele-1: #F1D6C4; --veraz-pele-2: #DDB194; --veraz-pele-3: #B98563; --veraz-pele-4: #8A5A3C; --veraz-pele-5: #5A3824;
+  --veraz-fonte-titulo: 'Sora', Arial, sans-serif;  /* Light 300 · Regular 400 · SemiBold 600 · Bold 700 */
+  --veraz-fonte-texto: 'Figtree', Arial, sans-serif; /* Regular 400 · Medium 500 · SemiBold 600 · Bold 700 */
+}
