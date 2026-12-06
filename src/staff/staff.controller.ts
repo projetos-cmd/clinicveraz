@@ -2,14 +2,14 @@ import { Body, Controller, Delete, Get, Headers, HttpCode, HttpStatus, Module, P
 import { DateTime } from 'luxon';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import { AvailabilityModule, AvailabilityService } from '../availability/availability.controller';
+import { AvailabilityModule, AvailabilityService, blockView } from '../availability/availability.controller';
 import { AvailabilityRepository, ClinicRow } from '../availability/availability.repository';
-import { blockFor } from '../availability/engine';
 import { BookingModule } from '../booking/booking.controller';
 import { BookingService } from '../booking/booking.service';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
 import { StaffRetentionController } from './staff-retention.controller';
+import { StaffUnitsController } from './staff-units.controller';
 import { DAY, PHONE, ROLE, UUID, appointmentRows, audit, clinicFor, conflict, parse } from './staff-common';
 import {
   PASSWORD_RULE,
@@ -107,8 +107,9 @@ const ServiceInput = z.object({
   price_cents: z.number().int().min(0).max(100_000_00),
   bookable_online: z.boolean().default(false),
   requires_anamnesis: z.boolean().default(true),
-  needs_room: z.boolean().default(true),
+  needs_room: z.boolean().default(false),
   professional_ids: z.array(UUID).default([]),
+  capacity_per_block: z.number().int().min(1).max(50).default(3),
 });
 
 @Controller('staff')
@@ -123,7 +124,7 @@ export class StaffCatalogController {
   private async list(clinicId: string, id?: string) {
     return this.db.query(
       `SELECT s.id, s.name, s.category, s.duration_min, s.buffer_before_min, s.buffer_after_min, s.price_cents,
-              s.bookable_online, s.requires_anamnesis,
+              s.bookable_online, s.requires_anamnesis, s.capacity_per_block,
               EXISTS (SELECT 1 FROM service_resource_requirement r WHERE r.service_id = s.id AND r.resource_type = 'room') AS needs_room,
               COALESCE((SELECT array_agg(sp.professional_id ORDER BY sp.professional_id) FROM service_professional sp WHERE sp.service_id = s.id), '{}') AS professional_ids,
               s.updated_at
@@ -169,9 +170,9 @@ export class StaffCatalogController {
     const id = await this.db.tx(async (c) => {
       const s = (
         await c.query<{ id: string }>(
-          `INSERT INTO service (clinic_id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, bookable_online, requires_anamnesis)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-          [clinic.id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis],
+          `INSERT INTO service (clinic_id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, bookable_online, requires_anamnesis, capacity_per_block)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+          [clinic.id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block],
         )
       ).rows[0];
       await this.writeLinks(c, clinic.id, s.id, b);
@@ -190,8 +191,8 @@ export class StaffCatalogController {
     await this.db.tx(async (c) => {
       await c.query(
         `UPDATE service SET name=$2, category=$3, duration_min=$4, buffer_before_min=$5, buffer_after_min=$6, price_cents=$7,
-                bookable_online=$8, requires_anamnesis=$9, updated_at=now() WHERE id=$1`,
-        [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis],
+                bookable_online=$8, requires_anamnesis=$9, capacity_per_block=$10, updated_at=now() WHERE id=$1`,
+        [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block],
       );
       await this.writeLinks(c, clinic.id, id, b);
       await audit(c, u, 'update_service', 'service', id, before, b);
@@ -214,7 +215,6 @@ export class StaffCatalogController {
 // ================================================================== reservas pela equipe e agenda
 const StaffBooking = z.object({
   service_id: UUID,
-  professional_id: UUID,
   starts_at: z.string().min(10),
   customer: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE, email: z.string().email().optional().or(z.literal('').transform(() => undefined)) }),
   price_cents: z.number().int().min(0).max(100_000_00).optional(),
@@ -237,17 +237,14 @@ export class StaffAgendaController {
   @Get('availability')
   @Requires('reservar')
   async slots(@Staff() u: StaffUser, @Query() q: Record<string, string>) {
-    const p = parse(z.object({ service_id: UUID, from: DAY, to: DAY, professional_id: UUID.optional(), clinic_id: UUID.optional() }), q);
+    const p = parse(z.object({ service_id: UUID, from: DAY, to: DAY, clinic_id: UUID.optional() }), q);
     const clinic = await clinicFor(this.db, this.repo, u, p.clinic_id);
     const service = await this.repo.serviceForStaff(clinic.id, p.service_id);
     if (!service) throw notFound('Procedimento não encontrado');
     if (DateTime.fromISO(p.to).diff(DateTime.fromISO(p.from), 'days').days > 31) throw badRequest('Período máximo de 31 dias');
-    // A equipe pode encaixar sem a antecedência mínima do site.
-    const slots = await this.availability.slots(clinic, service, p.from, p.to, p.professional_id, new Date(), 0);
-    return {
-      timezone: clinic.timezone,
-      slots: slots.map((s) => ({ starts_at: s.startsAt, ends_at: s.endsAt, professional_id: s.professionalId, professional_name: s.professionalName })),
-    };
+    // A equipe pode encaixar sem a antecedência mínima do site; as vagas do bloco valem igual.
+    const blocks = await this.availability.blocks(clinic, service, p.from, p.to, { staff: true });
+    return { timezone: clinic.timezone, slots: blocks.map((b) => ({ ...blockView(b), unit_left: b.unitLeft, service_left: b.serviceLeft })) };
   }
 
   /** Reserva sem pagamento online: entra confirmada, com pagamento na clínica. */
@@ -264,18 +261,16 @@ export class StaffAgendaController {
     if (!service) throw notFound('Procedimento não encontrado');
     const starts = new Date(b.starts_at);
     if (Number.isNaN(starts.getTime())) throw badRequest('starts_at inválido');
-    const day = DateTime.fromJSDate(starts, { zone: clinic.timezone }).toISODate()!;
-    const daySlots = await this.availability.slots(clinic, service, day, day, b.professional_id, new Date(), 0);
-    const match = daySlots.find((s) => Date.parse(s.startsAt) === starts.getTime());
-    if (!match) throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível para esta profissional');
-
-    const block = blockFor(starts, { durationMin: service.duration_min, bufferBeforeMin: service.buffer_before_min, bufferAfterMin: service.buffer_after_min });
-    const range = `[${new Date(block.start).toISOString()},${new Date(block.end).toISOString()})`;
+    if (!(await this.availability.validBlock(clinic, service, starts, { staff: true }))) {
+      throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível ou sem vaga');
+    }
     const ends = new Date(starts.getTime() + service.duration_min * 60_000);
     const price = b.price_cents ?? service.price_cents;
 
     try {
       const id = await this.db.tx(async (c) => {
+        // As reservas da equipe contam nas mesmas vagas do bloco.
+        await this.availability.lockAndCheckCapacity(c, clinic, service, starts);
         const cust = (
           await c.query<{ id: string }>(
             `INSERT INTO customer (organization_id, name, phone_e164, email) VALUES ($1, $2, $3, $4)
@@ -304,27 +299,13 @@ export class StaffAgendaController {
         }
         const a = (
           await c.query<{ id: string }>(
-            `INSERT INTO appointment (clinic_id, customer_id, service_id, professional_id, starts_at, ends_at, status, channel,
+            `INSERT INTO appointment (clinic_id, customer_id, service_id, starts_at, ends_at, status, channel,
                                       price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes, paid_with_credit_id)
-             VALUES ($1,$2,$3,$4,$5,$6,'confirmed','reception',$7,0,$8,$9,$10,$11,$12) RETURNING id`,
-            [clinic.id, cust.id, service.id, b.professional_id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null],
+             VALUES ($1,$2,$3,$4,$5,'confirmed','reception',$6,0,$7,$8,$9,$10,$11) RETURNING id`,
+            [clinic.id, cust.id, service.id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null],
           )
         ).rows[0];
         if (credit) await c.query(`UPDATE customer_credit SET used_at = now(), used_appointment_id = $2 WHERE id = $1`, [credit.id, a.id]);
-        await c.query(`INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) VALUES ($1,$2,'professional',$3,$4)`, [
-          a.id,
-          clinic.id,
-          b.professional_id,
-          range,
-        ]);
-        for (const rid of match.resourceIds) {
-          await c.query(`INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) SELECT $1,$2,type,id,$4 FROM resource WHERE id=$3`, [
-            a.id,
-            clinic.id,
-            rid,
-            range,
-          ]);
-        }
         await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,'appointment.confirmed','appointment',$2,$3)`, [
           clinic.id,
           a.id,
@@ -335,7 +316,6 @@ export class StaffAgendaController {
       });
       return this.one(id);
     } catch (e: any) {
-      if (e?.code === '23P01') throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Esse horário acabou de ser ocupado');
       throw e;
     }
   }
@@ -356,18 +336,21 @@ export class StaffAgendaController {
     const lo = DateTime.fromISO(p.from, { zone: clinic.timezone }).startOf('day');
     const hi = DateTime.fromISO(p.to, { zone: clinic.timezone }).plus({ days: 1 }).startOf('day');
     if (hi.diff(lo, 'days').days > 42) throw badRequest('Período máximo de 6 semanas');
-    const professionals = await this.db.query(
-      `SELECT p.id, p.name FROM professional p JOIN clinic_professional cp ON cp.professional_id = p.id AND cp.clinic_id = $1 WHERE p.active ORDER BY p.name`,
-      [clinic.id],
-    );
-    const hours = await this.db.query(
-      `SELECT resource_id AS professional_id, weekday, to_char(start_time,'HH24:MI') AS start, to_char(end_time,'HH24:MI') AS "end"
-         FROM schedule_template WHERE clinic_id = $1 AND resource_type = 'professional'
-          AND valid_from <= $3::date AND (valid_until IS NULL OR valid_until >= $2::date)`,
-      [clinic.id, p.from, p.to],
-    );
-    const data = await this.rows(`a.clinic_id = $1 AND a.starts_at >= $2 AND a.starts_at < $3 AND a.status <> 'expired'`, [clinic.id, lo.toJSDate(), hi.toJSDate()]);
-    return { clinic: { id: clinic.id, name: clinic.name, timezone: clinic.timezone }, professionals, hours, data };
+    const [hours, closures, data] = await Promise.all([
+      this.repo.hours(clinic.id),
+      this.db.query(
+        `SELECT id, lower(during) AS starts_at, upper(during) AS ends_at, reason, (SELECT name FROM staff_user WHERE id = created_by) AS by
+           FROM clinic_closure WHERE clinic_id = $1 AND during && tstzrange($2, $3) ORDER BY lower(during)`,
+        [clinic.id, lo.toJSDate(), hi.toJSDate()],
+      ),
+      this.rows(`a.clinic_id = $1 AND a.starts_at >= $2 AND a.starts_at < $3 AND a.status <> 'expired'`, [clinic.id, lo.toJSDate(), hi.toJSDate()]),
+    ]);
+    return {
+      clinic: { id: clinic.id, name: clinic.name, timezone: clinic.timezone, block_minutes: clinic.block_minutes, unit_capacity_per_block: clinic.unit_capacity_per_block },
+      hours,
+      closures,
+      data,
+    };
   }
 
   @Post('appointments/:id/status')
@@ -387,7 +370,11 @@ export class StaffAgendaController {
     }
     if (!ALLOWED[b.status].includes(a.status)) throw new ProblemException(HttpStatus.CONFLICT, 'invalid_transition', `Não dá para ir de ${a.status} para ${b.status}`);
     await this.db.tx(async (c) => {
-      await c.query(`UPDATE appointment SET status = $2, updated_at = now() WHERE id = $1`, [id, b.status]);
+      // Check-in marca a ordem de chegada real.
+      await c.query(
+        `UPDATE appointment SET status = $2, checked_in_at = CASE WHEN $3 THEN now() ELSE checked_in_at END, updated_at = now() WHERE id = $1`,
+        [id, b.status, b.status === 'in_service'],
+      );
       if (b.status === 'no_show') await c.query(`UPDATE appointment_slot SET active = false WHERE appointment_id = $1`, [id]);
       await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,$2,'appointment',$3,'{}')`, [a.clinic_id, `appointment.${b.status}`, id]);
       await audit(c, u, 'appointment_status', 'appointment', id, { status: a.status }, { status: b.status });
@@ -462,7 +449,7 @@ export class StaffUsersController {
 
 @Module({
   imports: [AvailabilityModule, BookingModule],
-  controllers: [StaffAuthController, StaffCatalogController, StaffAgendaController, StaffUsersController, StaffRetentionController],
+  controllers: [StaffAuthController, StaffCatalogController, StaffAgendaController, StaffUsersController, StaffRetentionController, StaffUnitsController],
   exports: [],
   providers: [StaffGuard],
 })

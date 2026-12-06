@@ -1,9 +1,8 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { z } from 'zod';
-import { AvailabilityService } from '../availability/availability.controller';
+import { AvailabilityService, blockView } from '../availability/availability.controller';
 import { AvailabilityRepository } from '../availability/availability.repository';
-import { blockFor } from '../availability/engine';
 import { BookingService } from '../booking/booking.service';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
@@ -13,7 +12,7 @@ import { DAY, PHONE, UUID, appointmentRows, audit, clinicFor, conflict, parse } 
 export const REASONS = ['imprevisto', 'agenda', 'preco', 'medo', 'saude', 'insatisfacao', 'outro'] as const;
 
 const Retention = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.literal('remarcado'), reason: z.enum(REASONS), note: z.string().trim().max(500).optional(), starts_at: z.string().min(10), professional_id: UUID }),
+  z.object({ outcome: z.literal('remarcado'), reason: z.enum(REASONS), note: z.string().trim().max(500).optional(), starts_at: z.string().min(10) }),
   z.object({ outcome: z.literal('credito'), reason: z.enum(REASONS), note: z.string().trim().max(500).optional() }),
   z.object({ outcome: z.literal('cancelado'), reason: z.enum(REASONS), note: z.string().trim().max(500).optional() }),
   z.object({ outcome: z.literal('mantido'), reason: z.enum(REASONS), note: z.string().trim().max(500).optional() }),
@@ -56,13 +55,13 @@ export class StaffRetentionController {
   @Get('appointments/:id/reschedule-options')
   @Requires('operar_agenda')
   async options(@Staff() u: StaffUser, @Param('id', ParseUUIDPipe) id: string, @Query() q: Record<string, string>) {
-    const p = parse(z.object({ day: DAY, professional_id: UUID.optional() }), q);
+    const p = parse(z.object({ day: DAY }), q);
     const a = await this.appointment(id, u);
     const clinic = await clinicFor(this.db, this.repo, u, a.clinic_id);
     const service = await this.repo.serviceForStaff(clinic.id, a.service_id);
     if (!service) throw notFound('Procedimento não está mais disponível');
-    const slots = await this.availability.slots(clinic, service, p.day, p.day, p.professional_id, new Date(), 0, a.id);
-    return { slots: slots.map((s) => ({ starts_at: s.startsAt, ends_at: s.endsAt, professional_id: s.professionalId, professional_name: s.professionalName })) };
+    const blocks = await this.availability.blocks(clinic, service, p.day, p.day, { staff: true, ignoreAppointmentId: a.id });
+    return { slots: blocks.map(blockView) };
   }
 
   @Post('appointments/:id/retention')
@@ -129,35 +128,23 @@ export class StaffRetentionController {
     if (!service) throw notFound('Procedimento não está mais disponível');
     const starts = new Date(b.starts_at);
     if (Number.isNaN(starts.getTime())) throw badRequest('starts_at inválido');
-    const day = DateTime.fromJSDate(starts, { zone: clinic.timezone }).toISODate()!;
-    const match = (await this.availability.slots(clinic, service, day, day, b.professional_id, new Date(), 0, id)).find((s) => Date.parse(s.startsAt) === starts.getTime());
-    if (!match) throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível para esta profissional');
-    const block = blockFor(starts, { durationMin: service.duration_min, bufferBeforeMin: service.buffer_before_min, bufferAfterMin: service.buffer_after_min });
-    const range = `[${new Date(block.start).toISOString()},${new Date(block.end).toISOString()})`;
-    const ends = new Date(starts.getTime() + service.duration_min * 60_000);
-    try {
-      await this.db.tx(async (c) => {
-        const cur = (await c.query(`SELECT status FROM appointment WHERE id = $1 FOR UPDATE`, [id])).rows[0];
-        if (cur.status !== 'confirmed') throw conflict('A reserva mudou enquanto você atendia. Atualize a agenda.');
-        // A ocupação antiga sai (o histórico fica no contato e no evento) e a nova entra, na mesma transação.
-        await c.query(`DELETE FROM appointment_slot WHERE appointment_id = $1`, [id]);
-        await c.query(`UPDATE appointment SET starts_at = $2, ends_at = $3, professional_id = $4, updated_at = now() WHERE id = $1`, [id, starts, ends, b.professional_id]);
-        await c.query(`INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) VALUES ($1,$2,'professional',$3,$4)`, [id, clinic.id, b.professional_id, range]);
-        for (const rid of match.resourceIds) {
-          await c.query(`INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) SELECT $1,$2,type,id,$4 FROM resource WHERE id=$3`, [id, clinic.id, rid, range]);
-        }
-        await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,'appointment.rescheduled','appointment',$2,$3)`, [
-          clinic.id,
-          id,
-          JSON.stringify({ from: a.starts_at, to: starts.toISOString() }),
-        ]);
-      });
-    } catch (e: any) {
-      if (e?.code === '23P01') throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Esse horário acabou de ser ocupado');
-      throw e;
+    if (!(await this.availability.validBlock(clinic, service, starts, { staff: true, ignoreAppointmentId: id }))) {
+      throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível ou sem vaga');
     }
+    const ends = new Date(starts.getTime() + service.duration_min * 60_000);
+    await this.db.tx(async (c) => {
+      const cur = (await c.query(`SELECT status FROM appointment WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      if (cur.status !== 'confirmed') throw conflict('A reserva mudou enquanto você atendia. Atualize a agenda.');
+      await this.availability.lockAndCheckCapacity(c, clinic, service, starts, id);
+      await c.query(`UPDATE appointment SET starts_at = $2, ends_at = $3, updated_at = now() WHERE id = $1`, [id, starts, ends]);
+      await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,'appointment.rescheduled','appointment',$2,$3)`, [
+        clinic.id,
+        id,
+        JSON.stringify({ from: a.starts_at, to: starts.toISOString() }),
+      ]);
+    });
     await this.contact(u, id, b.reason, 'remarcado', b.note, a.starts_at, starts);
-    await audit(this.db, u, 'retention_rescheduled', 'appointment', id, { starts_at: a.starts_at, professional_id: a.professional_id }, { starts_at: starts.toISOString(), professional_id: b.professional_id });
+    await audit(this.db, u, 'retention_rescheduled', 'appointment', id, { starts_at: a.starts_at }, { starts_at: starts.toISOString() });
     return { appointment: await this.one(id) };
   }
 

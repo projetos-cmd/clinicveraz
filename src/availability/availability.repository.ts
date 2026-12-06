@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
-import { DateTime } from 'luxon';
+import type { PoolClient } from 'pg';
 import { Db } from '../db/db.module';
-import { Interval, ProfessionalInput, ResourceInput, ResourceType, ServiceRules, Template } from './engine';
+import { OpeningHours, Period } from './blocks';
 
 export interface ClinicRow {
   id: string;
+  organization_id: string;
   name: string;
+  slug: string | null;
+  address: string | null;
   timezone: string;
   deposit_pct: number;
   hold_ttl_minutes: number;
@@ -14,6 +17,13 @@ export interface ClinicRow {
   whatsapp_e164: string | null;
   cancel_policy_text: string | null;
   cancel_policy_version: number;
+  block_minutes: number;
+  unit_capacity_per_block: number;
+  min_lead_minutes: number;
+  booking_horizon_days: number;
+  rt_name: string | null;
+  rt_registry: string | null;
+  active: boolean;
 }
 
 export interface ServiceRow {
@@ -26,138 +36,80 @@ export interface ServiceRow {
   price_cents: number;
   requires_anamnesis: boolean;
   requires_evaluation: boolean;
+  capacity_per_block: number;
 }
 
-export interface AvailabilityData {
-  rules: ServiceRules;
-  professionals: ProfessionalInput[];
-  resources: ResourceInput[];
-}
+/** Status que ocupam vaga no bloco (reserva provisória só enquanto não expira). */
+export const OCCUPYING = `(a.status IN ('confirmed', 'in_service', 'completed', 'no_show') OR (a.status = 'hold' AND a.hold_expires_at > now()))`;
 
-const toInterval = (r: { lo: Date; hi: Date }): Interval => ({ start: r.lo.getTime(), end: r.hi.getTime() });
+const CLINIC_COLS = `id, organization_id, name, slug, address, timezone, deposit_pct, hold_ttl_minutes, refund_on_cancel, cancel_window_hours,
+  whatsapp_e164, cancel_policy_text, cancel_policy_version, block_minutes, unit_capacity_per_block, min_lead_minutes,
+  booking_horizon_days, rt_name, rt_registry, active`;
+const SERVICE_COLS = `id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation, capacity_per_block`;
 
 @Injectable()
 export class AvailabilityRepository {
   constructor(private readonly db: Db) {}
 
   async clinic(clinicId: string): Promise<ClinicRow | null> {
-    const rows = await this.db.query<ClinicRow>(
-      `SELECT id, name, timezone, deposit_pct, hold_ttl_minutes, refund_on_cancel, cancel_window_hours,
-              whatsapp_e164, cancel_policy_text, cancel_policy_version
-         FROM clinic WHERE id = $1`,
-      [clinicId],
-    );
-    return rows[0] ?? null;
+    return (await this.db.query<ClinicRow>(`SELECT ${CLINIC_COLS} FROM clinic WHERE id = $1 AND archived_at IS NULL`, [clinicId]))[0] ?? null;
+  }
+
+  async clinicBySlug(slug: string): Promise<ClinicRow | null> {
+    return (await this.db.query<ClinicRow>(`SELECT ${CLINIC_COLS} FROM clinic WHERE slug = $1 AND archived_at IS NULL ORDER BY created_at LIMIT 1`, [slug]))[0] ?? null;
+  }
+
+  async activeClinics(): Promise<ClinicRow[]> {
+    return this.db.query<ClinicRow>(`SELECT ${CLINIC_COLS} FROM clinic WHERE active AND archived_at IS NULL ORDER BY name`);
   }
 
   async onlineServices(clinicId: string): Promise<ServiceRow[]> {
-    return this.db.query<ServiceRow>(
-      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
-         FROM service WHERE clinic_id = $1 AND bookable_online AND archived_at IS NULL ORDER BY name`,
-      [clinicId],
-    );
+    return this.db.query<ServiceRow>(`SELECT ${SERVICE_COLS} FROM service WHERE clinic_id = $1 AND bookable_online AND archived_at IS NULL ORDER BY name`, [clinicId]);
   }
 
   /** Para a equipe: vale também procedimento que não aparece no site. */
   async serviceForStaff(clinicId: string, serviceId: string): Promise<ServiceRow | null> {
-    const rows = await this.db.query<ServiceRow>(
-      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
-         FROM service WHERE clinic_id = $1 AND id = $2 AND archived_at IS NULL`,
-      [clinicId, serviceId],
-    );
-    return rows[0] ?? null;
+    return (await this.db.query<ServiceRow>(`SELECT ${SERVICE_COLS} FROM service WHERE clinic_id = $1 AND id = $2 AND archived_at IS NULL`, [clinicId, serviceId]))[0] ?? null;
   }
 
   async service(clinicId: string, serviceId: string): Promise<ServiceRow | null> {
-    const rows = await this.db.query<ServiceRow>(
-      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
-         FROM service WHERE clinic_id = $1 AND id = $2 AND bookable_online AND archived_at IS NULL`,
-      [clinicId, serviceId],
+    return (
+      (await this.db.query<ServiceRow>(`SELECT ${SERVICE_COLS} FROM service WHERE clinic_id = $1 AND id = $2 AND bookable_online AND archived_at IS NULL`, [clinicId, serviceId]))[0] ??
+      null
     );
-    return rows[0] ?? null;
   }
 
-  /**
-   * Carrega tudo que o motor precisa para [fromLocal, toLocal] no fuso da clínica.
-   * Ocupações: appointment_slot ativos + schedule_exception, com 1 dia de folga
-   * nas pontas para cobrir buffers.
-   */
-  async load(clinic: ClinicRow, service: ServiceRow, fromLocal: string, toLocal: string, professionalId?: string, ignoreAppointmentId?: string): Promise<AvailabilityData> {
-    const lo = DateTime.fromISO(fromLocal, { zone: clinic.timezone }).startOf('day').minus({ days: 1 }).toJSDate();
-    const hi = DateTime.fromISO(toLocal, { zone: clinic.timezone }).startOf('day').plus({ days: 2 }).toJSDate();
-
-    const pros = await this.db.query<{ id: string; name: string }>(
-      `SELECT p.id, p.name
-         FROM service_professional sp
-         JOIN professional p ON p.id = sp.professional_id AND p.active
-         JOIN clinic_professional cp ON cp.professional_id = p.id AND cp.clinic_id = $1
-        WHERE sp.service_id = $2 AND ($3::uuid IS NULL OR p.id = $3)`,
-      [clinic.id, service.id, professionalId ?? null],
+  async hours(clinicId: string): Promise<OpeningHours[]> {
+    const rows = await this.db.query<{ weekday: number; period: Period; start: string; end: string }>(
+      `SELECT weekday, period, to_char(start_time, 'HH24:MI') AS start, to_char(end_time, 'HH24:MI') AS "end" FROM clinic_hours WHERE clinic_id = $1`,
+      [clinicId],
     );
-    const proIds = pros.map((p) => p.id);
+    return rows;
+  }
 
-    const reqs = await this.db.query<{ resource_type: ResourceType; quantity: number }>(
-      `SELECT resource_type, quantity FROM service_resource_requirement WHERE service_id = $1`,
-      [service.id],
+  async closures(clinicId: string, lo: Date, hi: Date) {
+    const rows = await this.db.query<{ lo: Date; hi: Date }>(
+      `SELECT lower(during) AS lo, upper(during) AS hi FROM clinic_closure WHERE clinic_id = $1 AND during && tstzrange($2, $3)`,
+      [clinicId, lo, hi],
     );
-    const types = reqs.map((r) => r.resource_type);
+    return rows.map((r) => ({ start: r.lo.getTime(), end: r.hi.getTime() }));
+  }
 
-    const resources = types.length
-      ? await this.db.query<{ id: string; type: ResourceType }>(
-          `SELECT id, type FROM resource WHERE clinic_id = $1 AND active AND type = ANY($2::resource_type[])`,
-          [clinic.id, types],
-        )
-      : [];
-    const allIds = [...proIds, ...resources.map((r) => r.id)];
-
-    const templates = proIds.length
-      ? await this.db.query<{ resource_id: string; weekday: number; start_time: string; end_time: string; valid_from: string | null; valid_until: string | null }>(
-          `SELECT resource_id, weekday, to_char(start_time,'HH24:MI') AS start_time, to_char(end_time,'HH24:MI') AS end_time,
-                  to_char(valid_from,'YYYY-MM-DD') AS valid_from, to_char(valid_until,'YYYY-MM-DD') AS valid_until
-             FROM schedule_template
-            WHERE clinic_id = $1 AND resource_type = 'professional' AND resource_id = ANY($2::uuid[])`,
-          [clinic.id, proIds],
-        )
-      : [];
-
-    const busy = allIds.length
-      ? await this.db.query<{ resource_id: string; lo: Date; hi: Date }>(
-          `SELECT resource_id, lower(during) AS lo, upper(during) AS hi
-             FROM appointment_slot
-            WHERE active AND resource_id = ANY($1::uuid[]) AND during && tstzrange($2, $3)
-              AND ($5::uuid IS NULL OR appointment_id <> $5)
-           UNION ALL
-           SELECT resource_id, lower(during), upper(during)
-             FROM schedule_exception
-            WHERE clinic_id = $4 AND resource_id = ANY($1::uuid[]) AND during && tstzrange($2, $3)`,
-          [allIds, lo, hi, clinic.id, ignoreAppointmentId ?? null],
-        )
-      : [];
-
-    const busyBy = new Map<string, Interval[]>();
-    for (const b of busy) busyBy.set(b.resource_id, [...(busyBy.get(b.resource_id) ?? []), toInterval(b)]);
-
-    const tplBy = new Map<string, Template[]>();
-    for (const t of templates) {
-      const tpl: Template = {
-        weekday: t.weekday,
-        start: t.start_time,
-        end: t.end_time,
-        validFrom: t.valid_from ?? undefined,
-        validUntil: t.valid_until ?? undefined,
-      };
-      tplBy.set(t.resource_id, [...(tplBy.get(t.resource_id) ?? []), tpl]);
+  /** Reservas que ocupam cada bloco, na unidade inteira e só do procedimento. */
+  async taken(clinicId: string, serviceId: string, lo: Date, hi: Date, ignoreAppointmentId?: string, c?: PoolClient) {
+    const sql = `SELECT a.starts_at, count(*)::int AS unit, count(*) FILTER (WHERE a.service_id = $2)::int AS service
+                   FROM appointment a
+                  WHERE a.clinic_id = $1 AND a.starts_at >= $3 AND a.starts_at < $4 AND ${OCCUPYING}
+                    AND ($5::uuid IS NULL OR a.id <> $5)
+                  GROUP BY a.starts_at`;
+    const args = [clinicId, serviceId, lo, hi, ignoreAppointmentId ?? null];
+    const rows: Array<{ starts_at: Date; unit: number; service: number }> = c ? (await c.query(sql, args)).rows : await this.db.query(sql, args);
+    const unit = new Map<number, number>();
+    const service = new Map<number, number>();
+    for (const r of rows) {
+      unit.set(r.starts_at.getTime(), r.unit);
+      service.set(r.starts_at.getTime(), r.service);
     }
-
-    return {
-      rules: {
-        durationMin: service.duration_min,
-        bufferBeforeMin: service.buffer_before_min,
-        bufferAfterMin: service.buffer_after_min,
-        requirements: reqs.map((r) => ({ type: r.resource_type, quantity: r.quantity })),
-      },
-      professionals: pros.map((p) => ({ id: p.id, name: p.name, templates: tplBy.get(p.id) ?? [], busy: busyBy.get(p.id) ?? [] })),
-      resources: resources.map((r) => ({ id: r.id, type: r.type, busy: busyBy.get(r.id) ?? [] })),
-    };
+    return { unit, service };
   }
 }

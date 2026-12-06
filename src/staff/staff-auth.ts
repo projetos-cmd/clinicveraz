@@ -17,6 +17,9 @@ export const PERMISSIONS = {
   agenda: ['admin', 'gerente', 'recepcao', 'vendedor'],
   operar_agenda: ['admin', 'recepcao'], // check-in, concluir, falta, cancelar
   equipe: ['admin'],
+  unidades: ['admin'], // criar, editar, arquivar unidade
+  fechamentos: ['admin', 'gerente'], // fechar dia ou período
+  remover_item: ['admin', 'gerente'],
 } as const satisfies Record<string, readonly StaffRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
 export const permissionsOf = (role: StaffRole) => (Object.keys(PERMISSIONS) as Permission[]).filter((p) => (PERMISSIONS[p] as readonly string[]).includes(role));

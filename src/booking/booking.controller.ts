@@ -29,7 +29,6 @@ const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 const AppointmentInput = z.object({
   clinic_id: UUID,
   service_id: UUID,
-  professional_id: UUID,
   starts_at: z.string().min(10),
   lead_id: UUID.optional(),
   payment_method: z.enum(['pix', 'credit_card']).default('pix'),
