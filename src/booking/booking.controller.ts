@@ -131,5 +131,6 @@ export class HoldExpirer implements OnModuleInit, OnModuleDestroy {
   imports: [AvailabilityModule],
   controllers: [AppointmentController, DevController],
   providers: [BookingService, HoldExpirer, CustomerGuard],
+  exports: [BookingService],
 })
 export class BookingModule {}

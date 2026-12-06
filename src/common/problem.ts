@@ -15,7 +15,9 @@ export type ProblemCode =
   | 'rate_limited'
   | 'payer_email_required'
   | 'payment_method_unavailable'
-  | 'payment_gateway_error';
+  | 'payment_gateway_error'
+  | 'forbidden'
+  | 'conflict';
 
 export class ProblemException extends HttpException {
   constructor(

@@ -31,6 +31,22 @@ export async function migrate(dir = join(__dirname, '..', '..', 'db', 'migration
         applied.push('seeds/dev.sql');
       }
     }
+    // Primeiro administrador: criado uma única vez, quando ainda não há ninguém na equipe.
+    const email = process.env.ADMIN_EMAIL;
+    const pw = process.env.ADMIN_INITIAL_PASSWORD;
+    if (email && pw) {
+      const none = Number((await pool.query<{ n: string }>('SELECT count(*) AS n FROM staff_user')).rows[0].n) === 0;
+      const org = (await pool.query<{ id: string }>('SELECT id FROM organization ORDER BY created_at LIMIT 1')).rows[0];
+      if (none && org) {
+        const { hashPassword } = require('../staff/staff-auth');
+        await pool.query(`INSERT INTO staff_user (organization_id, name, email, role, password_hash) VALUES ($1, 'Administrador', lower($2), 'admin', $3)`, [
+          org.id,
+          email,
+          await hashPassword(pw),
+        ]);
+        applied.push(`admin:${email}`);
+      }
+    }
   } finally {
     await pool.end();
   }

@@ -15,6 +15,9 @@ step "Site da cliente no ar"
 curl -sf "${API_URL}/" | grep -q "VERAZ" || fail "site não respondeu"
 curl -sf -o /dev/null "${API_URL}/brand/veraz-horizontal.svg" || fail "logo não respondeu"
 
+curl -sf "${API_URL}/equipe/" | grep -q "Painel da equipe" || fail "painel da equipe não respondeu"
+[ "$(curl -s -o /dev/null -w "%{http_code}" "$API/staff/me")" = "401" ] || fail "painel aberto sem login"
+
 step "Horários livres nos próximos 14 dias"
 FROM=$(date -u +%F); TO=$(date -u -d '+14 days' +%F)
 SLOT=$(curl -sf "$API/clinics/$CLINIC/availability?service_id=$SERVICE&from=$FROM&to=$TO" | jq -c '.slots[0] // empty')

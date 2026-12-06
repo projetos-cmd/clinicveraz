@@ -10,6 +10,7 @@ import { MessagingModule } from './messaging/messaging';
 import { PaymentsModule } from './payments/payments';
 import { ProblemFilter } from './common/problem';
 import { Db, DbModule } from './db/db.module';
+import { StaffModule } from './staff/staff.controller';
 
 @Controller('health')
 class HealthController {
@@ -23,7 +24,7 @@ class HealthController {
 }
 
 @Module({
-  imports: [DbModule, MessagingModule, PaymentsModule, AvailabilityModule, IdentityModule, BookingModule],
+  imports: [DbModule, MessagingModule, PaymentsModule, AvailabilityModule, IdentityModule, BookingModule, StaffModule],
   controllers: [HealthController],
 })
 export class AppModule {}
