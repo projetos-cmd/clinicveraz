@@ -2,6 +2,10 @@ import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AvailabilityModule } from './availability/availability.controller';
+import { BookingModule } from './booking/booking.controller';
+import { IdentityModule } from './identity/identity.controller';
+import { MessagingModule } from './messaging/messaging';
+import { PaymentsModule } from './payments/payments';
 import { ProblemFilter } from './common/problem';
 import { Db, DbModule } from './db/db.module';
 
@@ -17,7 +21,7 @@ class HealthController {
 }
 
 @Module({
-  imports: [DbModule, AvailabilityModule],
+  imports: [DbModule, MessagingModule, PaymentsModule, AvailabilityModule, IdentityModule, BookingModule],
   controllers: [HealthController],
 })
 export class AppModule {}

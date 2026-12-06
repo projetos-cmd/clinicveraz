@@ -23,6 +23,14 @@ export async function migrate(dir = join(__dirname, '..', '..', 'db', 'migration
       await pool.query('INSERT INTO schema_migrations(name) VALUES ($1)', [f]);
       applied.push(f);
     }
+    // Dados de demonstração (staging): só se o banco ainda não tem clínica.
+    if (process.env.SEED_DEMO === 'true' && process.env.APP_ENV !== 'production') {
+      const n = Number((await pool.query<{ n: string }>('SELECT count(*) AS n FROM clinic')).rows[0].n);
+      if (n === 0) {
+        await pool.query(readFileSync(join(dir, '..', 'seeds', 'dev.sql'), 'utf8'));
+        applied.push('seeds/dev.sql');
+      }
+    }
   } finally {
     await pool.end();
   }

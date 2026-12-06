@@ -101,6 +101,9 @@ jobs:
           done
           echo "::error::Staging não respondeu ok em 5 minutos"; exit 1
 
+      - name: Critério de saída da F1 (fluxo de reserva no staging)
+        run: scripts/smoke-staging.sh
+
       - name: Diagnóstico em caso de falha
         if: failure()
         run: |
