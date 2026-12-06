@@ -66,14 +66,58 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/Service' }
 
+  /units:
+    get:
+      tags: [Unidades]
+      summary: Unidades abertas para agendamento
+      description: O site só pergunta a unidade quando houver mais de uma.
+      operationId: listUnits
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        slug: { type: string, example: penha }
+                        name: { type: string, example: VERAZ Penha }
+                        address: { type: ['string', 'null'] }
+
+  /units/{slug}:
+    get:
+      tags: [Unidades]
+      summary: Unidade pelo endereço curto (ou id), com política e aviso de chegada
+      operationId: getUnit
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string, example: penha }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Clinic' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /clinics/{clinicId}/availability:
     get:
       tags: [Disponibilidade]
-      summary: Horários livres para um serviço
+      summary: Blocos de chegada com vaga para um procedimento
       description: |
-        Calculado no servidor a partir da grade, exceções, reservas ativas e recursos
-        exigidos (profissional + sala + equipamento). A quantidade de horários exibida
-        pode variar conforme o experimento ativo para a unidade (`X-Session-Id` ou cliente).
+        A unidade abre por períodos (manhã, tarde, noite) em cada dia da semana, fatiados em
+        blocos (padrão 15 min). Um bloco aparece se não estiver num fechamento, respeitar a
+        antecedência mínima e o alcance da agenda, e ainda tiver vaga na unidade
+        (`unit_capacity_per_block`) e no procedimento (`capacity_per_block`). A reserva ocupa só
+        o bloco de chegada; o atendimento é por ordem de chegada. A cliente não escolhe profissional.
       operationId: getAvailability
       parameters:
         - $ref: '#/components/parameters/ClinicId'
@@ -89,11 +133,8 @@ paths:
         - name: to
           in: query
           required: true
-          description: Máximo de 31 dias após `from`.
+          description: Máximo de 45 dias após `from`.
           schema: { type: string, format: date }
-        - name: professional_id
-          in: query
-          schema: { type: string, format: uuid }
       responses:
         '200':
           description: OK
@@ -293,7 +334,6 @@ paths:
               required: [starts_at]
               properties:
                 starts_at: { type: string, format: date-time }
-                professional_id: { type: string, format: uuid }
       responses:
         '200':
           description: Remarcada
@@ -814,12 +854,12 @@ components:
 
     Slot:
       type: object
-      required: [starts_at, ends_at, professional_id]
+      required: [starts_at, ends_at, period]
       properties:
-        starts_at: { type: string, format: date-time }
-        ends_at: { type: string, format: date-time }
-        professional_id: { type: string, format: uuid }
-        professional_name: { type: string }
+        starts_at: { type: string, format: date-time, description: Início do bloco de chegada }
+        ends_at: { type: string, format: date-time, description: Fim do bloco de chegada }
+        period: { type: string, enum: [manha, tarde, noite] }
+        period_label: { type: string, example: Manhã }
 
     ConsentPurpose:
       type: string
@@ -851,14 +891,13 @@ components:
 
     AppointmentInput:
       type: object
-      required: [clinic_id, service_id, professional_id, starts_at, cancel_policy_version]
+      required: [clinic_id, service_id, starts_at, cancel_policy_version]
       properties:
         cancel_policy_version:
           type: integer
           description: Versão da política de cancelamento aceita pela cliente. Diferente da vigente → 422 cancel_policy_outdated.
         clinic_id: { type: string, format: uuid }
         service_id: { type: string, format: uuid }
-        professional_id: { type: string, format: uuid }
         starts_at: { type: string, format: date-time }
         lead_id: { type: string, format: uuid }
         payment_method:
@@ -872,7 +911,7 @@ components:
 
     Appointment:
       type: object
-      required: [id, clinic_id, service_id, professional_id, starts_at, ends_at, status, channel, price_cents, deposit_cents]
+      required: [id, clinic_id, service_id, starts_at, ends_at, status, channel, price_cents, deposit_cents]
       properties:
         id: { type: string, format: uuid }
         clinic_id: { type: string, format: uuid }

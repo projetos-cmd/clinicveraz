@@ -1,12 +1,13 @@
 /**
  * F1 ponta a ponta: cadastro → código → reserva provisória → pagamento → confirmação,
  * mais expiração, cancelamento com estorno e pagamento atrasado.
- * Requer `npm run build` antes. Datas em 2099 para o teste não envelhecer.
+ * Requer `npm run build` antes. Datas reais próximas (terça que vem), dentro do alcance da agenda.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { at as atDay, hm, nextDay } from './dates';
 
 const ADMIN_URL = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5433/postgres?host=/tmp';
 const DB_NAME = 'agendamento_e2e_booking';
@@ -14,9 +15,9 @@ const DB_URL = ADMIN_URL.replace('/postgres?', `/${DB_NAME}?`);
 
 const CLINIC = '22222222-2222-2222-2222-222222222222';
 const SERVICE = '55555555-5555-5555-5555-555555555555';
-const ANA = '33333333-3333-3333-3333-333333333331';
-const DAY = '2099-12-01'; // terça: Dra. Ana 09–12
-const at = (hhmm: string) => `${DAY}T${hhmm}:00-03:00`;
+const DAY = nextDay(2); // terça: unidade abre 10h–20h, blocos de 15 min, 2 vagas por bloco
+const at = (hhmm: string) => atDay(DAY, hhmm);
+const FAR = '2100-01-01T00:00:00Z'; // "agora" para forçar expiração das reservas provisórias
 
 let app: { close(): Promise<void>; getHttpServer(): any; listen(p: number): Promise<unknown> };
 let base: string;
@@ -59,11 +60,9 @@ async function signUp(name: string, phone: string): Promise<{ token: string; lea
 
 const auth = (token: string, key?: string) => ({ authorization: `Bearer ${token}`, ...(key ? { 'idempotency-key': key } : {}) });
 const hold = (token: string, starts: string, key: string, extra: object = {}) =>
-  call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: starts, cancel_policy_version: 1, ...extra }, auth(token, key));
+  call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, starts_at: starts, cancel_policy_version: 1, ...extra }, auth(token, key));
 const freeStarts = async () =>
-  (await call('GET', `/clinics/${CLINIC}/availability?service_id=${SERVICE}&from=${DAY}&to=${DAY}&professional_id=${ANA}`)).body.slots.map(
-    (s: any) => s.starts_at.slice(11, 16),
-  );
+  (await call('GET', `/clinics/${CLINIC}/availability?service_id=${SERVICE}&from=${DAY}&to=${DAY}`)).body.slots.map((s: any) => hm(s.starts_at));
 
 beforeAll(async () => {
   await sql(ADMIN_URL, `DROP DATABASE IF EXISTS ${DB_NAME}`);
@@ -108,15 +107,17 @@ describe('F1 — identificação', () => {
 describe('F1 — reserva', () => {
   let mari: { token: string; leadId: string };
   let bia: { token: string; leadId: string };
+  let carla: { token: string; leadId: string };
 
   beforeAll(async () => {
     mari = await signUp('Mariana Souza', '+5511987654321');
     bia = await signUp('Beatriz Alves', '+5511912345678');
+    carla = await signUp('Carla Dias', '+5511923456789');
   });
 
   it('sem token ou sem Idempotency-Key, recusa', async () => {
     expect((await call('POST', '/appointments', {})).status).toBe(401);
-    const r = await call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: at('10:00') }, auth(mari.token));
+    const r = await call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, starts_at: at('10:00') }, auth(mari.token));
     expect(r.status).toBe(400);
   });
 
@@ -135,10 +136,11 @@ describe('F1 — reserva', () => {
     apptId = r.body.id;
     paymentId = r.body.payment.id;
 
+    // Ocupa só o bloco de chegada: o bloco ainda tem 1 das 2 vagas, e o seguinte segue livre.
     const free = await freeStarts();
-    expect(free).not.toContain('10:00');
-    expect(free).not.toContain('09:15'); // 09:15–10:15 colide
-    expect(free).toContain('11:00'); // 10:00 + 45 min + 15 de pausa
+    expect(free).toContain('10:00');
+    expect(free).toContain('10:15');
+    expect(free[0]).toBe('10:00');
   });
 
   it('repetir a mesma Idempotency-Key devolve a mesma reserva', async () => {
@@ -147,12 +149,23 @@ describe('F1 — reserva', () => {
     expect(r.body.id).toBe(apptId);
   });
 
-  it('outra cliente no mesmo horário recebe 409 com sugestões', async () => {
-    const r = await hold(bia.token, at('10:00'), 'bia-10h-0001');
+  let biaId: string;
+  it('o bloco aceita até o limite da unidade (2); a terceira recebe 409 com sugestões', async () => {
+    const b = await hold(bia.token, at('10:00'), 'bia-10h-0001');
+    expect(b.status).toBe(201);
+    biaId = b.body.id;
+    expect(await freeStarts()).not.toContain('10:00');
+    const r = await hold(carla.token, at('10:00'), 'carla-10h-0001');
     expect(r.status).toBe(409);
     expect(r.body.code).toBe('slot_taken');
-    expect(r.body.suggestions.length).toBeGreaterThan(0);
-    expect(r.body.suggestions.map((s: any) => s.starts_at.slice(11, 16))).not.toContain('10:00');
+    expect(r.body.suggestions.map((s: any) => hm(s.starts_at))).toEqual(['10:15', '10:30', '10:45']);
+  });
+
+  it('horário fora do funcionamento, quebrado ou fechado é recusado', async () => {
+    expect((await hold(carla.token, at('09:00'), 'carla-09h')).status).toBe(409); // abre às 10h
+    expect((await hold(carla.token, at('10:05'), 'carla-1005')).status).toBe(409); // fora do bloco de 15 min
+    expect((await hold(carla.token, at('20:00'), 'carla-20h')).status).toBe(409); // último bloco é 19h45
+    expect((await hold(carla.token, atDay(nextDay(7), '10:00'), 'carla-dom')).status).toBe(409); // domingo fechado
   });
 
   it('uma cliente não enxerga a reserva da outra', async () => {
@@ -190,10 +203,12 @@ describe('F1 — reserva', () => {
     expect(r.body.appointment.status).toBe('canceled');
     expect(r.body.refund).toMatchObject({ amount_cents: 150000, status: 'approved', reason: 'clinic_cancel' });
     expect(await freeStarts()).toContain('10:00');
+    // a reserva provisória da Bia no mesmo bloco não é afetada
+    expect((await call('GET', `/appointments/${biaId}`, undefined, auth(bia.token))).body.status).toBe('hold');
   });
 
   it('reserva sem a política de cancelamento aceita, ou com versão antiga, é recusada', async () => {
-    const sem = await call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: at('10:30') }, auth(bia.token, 'bia-sem-politica'));
+    const sem = await call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, starts_at: at('10:30') }, auth(bia.token, 'bia-sem-politica'));
     expect(sem.status).toBe(400);
     const velha = await hold(bia.token, at('10:30'), 'bia-politica-velha', { cancel_policy_version: 99 });
     expect(velha.status).toBe(422);
@@ -212,26 +227,29 @@ describe('F1 — reserva', () => {
   it('reserva não paga expira e libera o horário', async () => {
     const r = await hold(bia.token, at('11:00'), 'bia-11h-0001');
     expect(r.status).toBe(201);
-    const exp = await call('POST', `/dev/expire-holds?now=${encodeURIComponent('2099-12-02T00:00:00Z')}`);
-    expect(exp.body.expired).toBe(1);
+    const r2 = await hold(carla.token, at('11:00'), 'carla-11h-0001');
+    expect(r2.status).toBe(201);
+    expect(await freeStarts()).not.toContain('11:00');
+    const exp = await call('POST', `/dev/expire-holds?now=${encodeURIComponent(FAR)}`);
+    expect(exp.body.expired).toBe(3); // as duas das 11h e a da Bia das 10h
     const v = await call('GET', `/appointments/${r.body.id}`, undefined, auth(bia.token));
     expect(v.body.status).toBe('expired');
     expect(v.body.payment.status).toBe('expired');
     expect(await freeStarts()).toContain('11:00');
   });
 
-  it('pagamento atrasado recupera o horário se ele ainda estiver livre', async () => {
-    const r = await hold(mari.token, at('09:00'), 'mari-09h-0001');
-    await call('POST', `/dev/expire-holds?now=${encodeURIComponent('2099-12-02T00:00:00Z')}`);
+  it('pagamento atrasado recupera a vaga se o bloco ainda tiver', async () => {
+    const r = await hold(mari.token, at('12:00'), 'mari-12h-0001');
+    await call('POST', `/dev/expire-holds?now=${encodeURIComponent(FAR)}`);
     const pay = await call('POST', `/dev/payments/${r.body.payment.id}/simulate`, { status: 'approved' });
     expect(pay.body.status).toBe('confirmed');
-    expect(await freeStarts()).not.toContain('09:00');
   });
 
-  it('pagamento atrasado é estornado se outra cliente já pegou o horário', async () => {
-    const late = await hold(mari.token, at('11:00'), 'mari-11h-0001');
-    await call('POST', `/dev/expire-holds?now=${encodeURIComponent('2099-12-02T00:00:00Z')}`);
-    const other = await hold(bia.token, at('11:00'), 'bia-11h-0002');
+  it('pagamento atrasado é estornado se o bloco lotou', async () => {
+    const late = await hold(mari.token, at('12:30'), 'mari-1230-0001');
+    await call('POST', `/dev/expire-holds?now=${encodeURIComponent(FAR)}`);
+    expect((await hold(bia.token, at('12:30'), 'bia-1230-0002')).status).toBe(201);
+    const other = await hold(carla.token, at('12:30'), 'carla-1230-0002');
     expect(other.status).toBe(201);
     const pay = await call('POST', `/dev/payments/${late.body.payment.id}/simulate`, { status: 'approved' });
     expect(pay.body.status).toBe('expired');

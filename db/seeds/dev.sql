@@ -6,7 +6,14 @@ INSERT INTO organization (id, name) VALUES
   ('11111111-1111-1111-1111-111111111111', 'Grupo (dev)');
 
 INSERT INTO clinic (id, organization_id, name, deposit_pct, hold_ttl_minutes, external_system) VALUES
-  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Piloto (dev)', 100, 30, 'clinicorp');
+  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Penha', 100, 30, 'clinicorp');
+
+-- Unidade Penha: segunda a sábado, manhã 10h–13h, tarde 13h–18h, noite 18h–20h; blocos de 15 min.
+UPDATE clinic SET slug = 'penha' WHERE id = '22222222-2222-2222-2222-222222222222';
+INSERT INTO clinic_hours (clinic_id, weekday, period, start_time, end_time)
+SELECT '22222222-2222-2222-2222-222222222222', d, p.period, p.s, p.e
+  FROM generate_series(1, 6) AS d
+ CROSS JOIN (VALUES ('manha', time '10:00', time '13:00'), ('tarde', time '13:00', time '18:00'), ('noite', time '18:00', time '20:00')) AS p(period, s, e);
 
 INSERT INTO professional (id, organization_id, name, council, council_number, council_uf) VALUES
   ('33333333-3333-3333-3333-333333333331', '11111111-1111-1111-1111-111111111111', 'Dra. Ana (dev)', 'CRM', '000000', 'SP'),

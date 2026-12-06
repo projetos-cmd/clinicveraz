@@ -40,7 +40,7 @@ export async function clinicFor(db: Db, repo: AvailabilityRepository, staff: Sta
 export function appointmentRows(db: Db, where: string, args: unknown[]) {
   return db.query(
       `SELECT a.id, a.starts_at, a.ends_at, a.status, a.channel, a.price_cents, a.payment_at_clinic, a.notes, a.hold_expires_at,
-              a.professional_id, pr.name AS professional_name, a.service_id, sv.name AS service_name,
+              a.professional_id, pr.name AS professional_name, a.checked_in_at, a.service_id, sv.name AS service_name,
               cu.name AS customer_name, cu.phone_e164 AS customer_phone, cu.email AS customer_email,
               st.name AS booked_by, a.created_at,
               (SELECT p.status FROM payment p WHERE p.appointment_id = a.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
@@ -51,7 +51,7 @@ export function appointmentRows(db: Db, where: string, args: unknown[]) {
                  FROM appointment_contact ac JOIN staff_user su ON su.id = ac.staff_id
                 WHERE ac.appointment_id = a.id ORDER BY ac.created_at DESC LIMIT 1) AS last_contact
          FROM appointment a
-         JOIN professional pr ON pr.id = a.professional_id
+         LEFT JOIN professional pr ON pr.id = a.professional_id
          JOIN service sv ON sv.id = a.service_id
          JOIN customer cu ON cu.id = a.customer_id
          LEFT JOIN staff_user st ON st.id = a.booked_by_staff_id

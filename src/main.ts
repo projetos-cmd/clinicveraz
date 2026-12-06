@@ -36,6 +36,12 @@ export async function createApp() {
   const root = join(__dirname, '..');
   app.useStaticAssets(join(root, 'brand'), { prefix: '/brand/', maxAge: '1d' });
   app.useStaticAssets(join(root, 'web'), { index: 'index.html', maxAge: '5m' });
+  // Endereço curto da unidade (/penha) abre o site já na unidade; o app lê o caminho.
+  const RESERVED = new Set(['v1', 'brand', 'equipe']);
+  app.getHttpAdapter().getInstance().get(/^\/([a-z0-9-]+)\/?$/, (req: any, res: any, next: any) => {
+    if (RESERVED.has(req.params[0])) return next();
+    res.sendFile(join(root, 'web', 'index.html'));
+  });
   app.useGlobalFilters(new ProblemFilter());
   app.enableShutdownHooks();
   return app;

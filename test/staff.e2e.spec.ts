@@ -1,18 +1,20 @@
 /**
  * Painel da equipe, ponta a ponta contra Postgres real: login, papéis, procedimentos, reserva sem pagamento, agenda.
- * Datas em 2099: a semana de 1 a 4 de dezembro de 2099 tem Ana (ter/qui 9-12) e Bia (qua 14-18).
+ * Datas reais próximas (terça e quinta que vêm), dentro do alcance de 30 dias da agenda.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { at, hm, nextDay } from './dates';
 
 const ADMIN_URL = process.env.TEST_ADMIN_URL ?? 'postgres://postgres@localhost:5433/postgres?host=/tmp';
 const DB_NAME = 'agendamento_staff_e2e';
 const DB_URL = ADMIN_URL.replace('/postgres?', `/${DB_NAME}?`);
 const CLINIC = '22222222-2222-2222-2222-222222222222';
 const HIALURONICO = '55555555-5555-5555-5555-555555555555';
-const ANA = '33333333-3333-3333-3333-333333333331';
+const TUE = nextDay(2);
+const THU = nextDay(4);
 const ADMIN_EMAIL = 'admin@veraz.test';
 const ADMIN_PW = 'senha-forte-do-admin';
 
@@ -72,7 +74,7 @@ describe('Painel da equipe', () => {
     expect((await call('POST', '/staff/login', { email: ADMIN_EMAIL, password: 'errada-errada' })).status).toBe(401);
     const r = await call('POST', '/staff/login', { email: 'ADMIN@veraz.test', password: ADMIN_PW });
     expect(r.status).toBe(200);
-    expect(r.body.user).toMatchObject({ role: 'admin', permissions: ['catalogo', 'reservar', 'agenda', 'operar_agenda', 'equipe'] });
+    expect(r.body.user).toMatchObject({ role: 'admin', permissions: ['catalogo', 'reservar', 'agenda', 'operar_agenda', 'equipe', 'unidades', 'fechamentos', 'remover_item'] });
     expect(r.body.user.clinics[0].id).toBe(CLINIC);
     admin = r.body.access_token;
   });
@@ -94,7 +96,7 @@ describe('Painel da equipe', () => {
     expect((await call('POST', '/staff/services', { name: 'Teste', duration_min: 30, price_cents: 100 }, luciana)).status).toBe(403);
     expect((await call('GET', '/staff/users', undefined, luciana)).status).toBe(403);
     expect((await call('GET', '/staff/users', undefined, recepcao)).status).toBe(403);
-    expect((await call('GET', '/staff/agenda?from=2099-12-01&to=2099-12-07', undefined, recepcao)).status).toBe(200);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${THU}`, undefined, recepcao)).status).toBe(200);
     expect((await call('GET', '/staff/me')).status).toBe(401);
   });
 
@@ -111,20 +113,20 @@ describe('Painel da equipe', () => {
     const c = await call(
       'POST',
       '/staff/services',
-      { name: 'Toxina botulínica', category: 'injetavel', duration_min: 30, buffer_after_min: 10, price_cents: 120000, bookable_online: true, needs_room: true, professional_ids: [ANA] },
+      { name: 'Toxina botulínica', category: 'injetavel', duration_min: 30, buffer_after_min: 10, price_cents: 120000, bookable_online: true, capacity_per_block: 2 },
       admin,
     );
     expect(c.status).toBe(201);
-    expect(c.body).toMatchObject({ name: 'Toxina botulínica', price_cents: 120000, needs_room: true, professional_ids: [ANA] });
+    expect(c.body).toMatchObject({ name: 'Toxina botulínica', price_cents: 120000, capacity_per_block: 2 });
     const site = async () => (await call('GET', `/clinics/${CLINIC}/services`)).body.data as Array<{ id: string; price_cents: number }>;
     expect((await site()).find((s) => s.id === c.body.id)?.price_cents).toBe(120000);
 
     const p = await call('PATCH', `/staff/services/${c.body.id}`, { price_cents: 99000 }, admin);
     expect(p.status).toBe(200);
-    expect(p.body).toMatchObject({ price_cents: 99000, duration_min: 30, professional_ids: [ANA] });
+    expect(p.body).toMatchObject({ price_cents: 99000, duration_min: 30, capacity_per_block: 2 });
     expect((await site()).find((s) => s.id === c.body.id)?.price_cents).toBe(99000);
 
-    const av = await call('GET', `/clinics/${CLINIC}/availability?service_id=${c.body.id}&from=2099-12-01&to=2099-12-01`);
+    const av = await call('GET', `/clinics/${CLINIC}/availability?service_id=${c.body.id}&from=${TUE}&to=${TUE}`);
     expect(av.body.slots.length).toBeGreaterThan(0);
 
     expect((await call('DELETE', `/staff/services/${c.body.id}`, undefined, admin)).status).toBe(204);
@@ -133,55 +135,84 @@ describe('Painel da equipe', () => {
   });
 
   let bookingId: string;
-  it('vendas: Luciana reserva sem pagamento e o horário sai do site', async () => {
-    const av = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=2099-12-01&to=2099-12-01&professional_id=${ANA}`, undefined, luciana);
+  it('vendas: Luciana reserva sem pagamento; as reservas dela contam nas vagas do bloco', async () => {
+    const av = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=${TUE}&to=${TUE}`, undefined, luciana);
     expect(av.status).toBe(200);
     const slot = av.body.slots[0];
-    const body = {
+    expect(slot).toMatchObject({ period: 'manha', unit_left: 2, service_left: 3 });
+    const body = (name: string, phone: string) => ({
       service_id: HIALURONICO,
-      professional_id: ANA,
       starts_at: slot.starts_at,
-      customer: { name: 'Paula Lima', phone_e164: '+5511966660001', email: '' },
+      customer: { name, phone_e164: phone, email: '' },
       price_cents: 135000,
       notes: 'fechou no Instagram, paga na clínica',
-    };
-    const r = await call('POST', '/staff/appointments', body, luciana, idem());
+    });
+    const r = await call('POST', '/staff/appointments', body('Paula Lima', '+5511966660001'), luciana, idem());
     expect(r.status).toBe(201);
-    expect(r.body).toMatchObject({ status: 'confirmed', payment_at_clinic: true, price_cents: 135000, booked_by: 'Luciana', customer_name: 'Paula Lima', payment_status: null });
+    expect(r.body).toMatchObject({ status: 'confirmed', payment_at_clinic: true, price_cents: 135000, booked_by: 'Luciana', customer_name: 'Paula Lima', payment_status: null, professional_id: null });
     bookingId = r.body.id;
 
-    const again = await call('POST', '/staff/appointments', body, luciana, idem());
-    expect(again.status).toBe(409);
-    const site = await call('GET', `/clinics/${CLINIC}/availability?service_id=${HIALURONICO}&from=2099-12-01&to=2099-12-01`);
-    expect(site.body.slots.map((s: any) => s.starts_at)).not.toContain(slot.starts_at);
-    expect((await call('POST', '/staff/appointments', body, recepcao, idem())).status).toBe(409); // recepção também reserva
+    expect((await call('POST', '/staff/appointments', body('Joana', '+5511966660003'), recepcao, idem())).status).toBe(201); // recepção também reserva
+    const site = await call('GET', `/clinics/${CLINIC}/availability?service_id=${HIALURONICO}&from=${TUE}&to=${TUE}`);
+    expect(site.body.slots.map((s: any) => s.starts_at)).not.toContain(slot.starts_at); // 2 de 2: lotou
+    const third = await call('POST', '/staff/appointments', body('Lara', '+5511966660004'), luciana, idem());
+    expect(third.status).toBe(409);
   });
 
-  it('recepção: agenda macro, check-in, conclusão e cancelamento', async () => {
-    const ag = await call('GET', '/staff/agenda?from=2099-11-30&to=2099-12-06', undefined, recepcao);
+  it('recepção: agenda por blocos, check-in marca a chegada, conclusão e cancelamento', async () => {
+    const ag = await call('GET', `/staff/agenda?from=${TUE}&to=${THU}`, undefined, recepcao);
     expect(ag.status).toBe(200);
-    expect(ag.body.professionals.map((p: any) => p.name)).toEqual(expect.arrayContaining([expect.stringContaining('Ana'), expect.stringContaining('Bia')]));
-    expect(ag.body.hours.length).toBeGreaterThan(0);
-    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico 1 ml' });
+    expect(ag.body.clinic).toMatchObject({ name: 'VERAZ Penha', block_minutes: 15, unit_capacity_per_block: 2 });
+    expect(ag.body.hours.length).toBe(18);
+    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico 1 ml', checked_in_at: null });
 
     expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, luciana)).status).toBe(403);
-    expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, recepcao)).body.appointment.status).toBe('in_service');
+    const ci = await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, recepcao);
+    expect(ci.body.appointment.status).toBe('in_service');
+    expect(ci.body.appointment.checked_in_at).not.toBeNull();
     expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'no_show' }, recepcao)).status).toBe(409);
     expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'completed' }, recepcao)).body.appointment.status).toBe('completed');
 
-    const av = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=2099-12-03&to=2099-12-03&professional_id=${ANA}`, undefined, recepcao);
-    const b = await call(
-      'POST',
-      '/staff/appointments',
-      { service_id: HIALURONICO, professional_id: ANA, starts_at: av.body.slots[0].starts_at, customer: { name: 'Rita', phone_e164: '+5511966660002' } },
-      recepcao,
-      idem(),
-    );
+    const av = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`, undefined, recepcao);
+    const b = await call('POST', '/staff/appointments', { service_id: HIALURONICO, starts_at: av.body.slots[0].starts_at, customer: { name: 'Rita', phone_e164: '+5511966660002' } }, recepcao, idem());
+    expect((await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`, undefined, recepcao)).body.slots[0].unit_left).toBe(1);
     const cancel = await call('POST', `/staff/appointments/${b.body.id}/status`, { status: 'canceled', reason: 'cliente pediu' }, recepcao);
     expect(cancel.body.appointment.status).toBe('canceled');
     expect(cancel.body.refund).toBeNull();
-    const free = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=2099-12-03&to=2099-12-03&professional_id=${ANA}`, undefined, recepcao);
-    expect(free.body.slots[0].starts_at).toBe(av.body.slots[0].starts_at);
+    expect((await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`, undefined, recepcao)).body.slots[0].unit_left).toBe(2);
+  });
+
+  it('unidades: só o administrador cria, edita e arquiva; fechamento por gerente e administrador', async () => {
+    const units = await call('GET', '/staff/units', undefined, recepcao);
+    expect(units.body.data).toEqual([expect.objectContaining({ id: CLINIC, slug: 'penha', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30 })]);
+    expect(units.body.data[0].hours.length).toBe(18);
+
+    const novo = { name: 'VERAZ Tatuapé', slug: 'tatuape', whatsapp_e164: '+5511900001111', address: 'Rua Teste, 1', hours: [{ weekday: 1, period: 'manha', start: '09:00', end: '12:00' }] };
+    expect((await call('POST', '/staff/units', novo, recepcao)).status).toBe(403);
+    const c = await call('POST', '/staff/units', novo, admin);
+    expect(c.status).toBe(201);
+    expect(c.body).toMatchObject({ slug: 'tatuape', unit_capacity_per_block: 2, hours: [{ weekday: 1, period: 'manha', start: '09:00', end: '12:00' }] });
+    expect((await call('POST', '/staff/units', novo, admin)).status).toBe(409);
+    expect((await call('GET', '/units')).body.data.map((u: any) => u.slug)).toEqual(['penha', 'tatuape']);
+    const e = await call('PATCH', `/staff/units/${c.body.id}`, { unit_capacity_per_block: 4, rt_name: 'Dra. Teste', rt_registry: 'CRBM 00.000' }, admin);
+    expect(e.body).toMatchObject({ unit_capacity_per_block: 4, rt_name: 'Dra. Teste' });
+    expect((await call('DELETE', `/staff/units/${c.body.id}`, undefined, admin)).status).toBe(204);
+    expect((await call('GET', '/units')).body.data.map((u: any) => u.slug)).toEqual(['penha']);
+    expect((await call('DELETE', `/staff/units/${CLINIC}`, undefined, admin)).status).toBe(409); // última unidade / reservas futuras
+
+    // fechamento: recepção não; administrador sim, e o site para de vender a manhã
+    const closeBody = { date: THU, period: 'manha', reason: 'treinamento da equipe' };
+    expect((await call('POST', `/staff/units/${CLINIC}/closures`, closeBody, recepcao)).status).toBe(403);
+    const cl = await call('POST', `/staff/units/${CLINIC}/closures`, closeBody, admin);
+    expect(cl.status).toBe(201);
+    expect(hm(cl.body.starts_at)).toBe('10:00');
+    expect(hm(cl.body.ends_at)).toBe('13:00');
+    const site = await call('GET', `/clinics/${CLINIC}/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`);
+    expect(site.body.slots.some((s: any) => s.period === 'manha')).toBe(false);
+    expect((await call('GET', `/staff/agenda?from=${THU}&to=${THU}`, undefined, recepcao)).body.closures).toHaveLength(1);
+    expect((await call('DELETE', `/staff/units/${CLINIC}/closures/${cl.body.id}`, undefined, admin)).status).toBe(204);
+    expect((await call('GET', `/clinics/${CLINIC}/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`)).body.slots[0].period).toBe('manha');
+    expect((await call('POST', `/staff/units/${CLINIC}/closures`, { date: nextDay(7), period: 'manha', reason: 'domingo' }, admin)).status).toBe(400);
   });
 
   it('administrador: desativa acesso na hora e não fica sem administrador', async () => {

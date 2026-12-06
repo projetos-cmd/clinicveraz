@@ -2,8 +2,7 @@ import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { PoolClient } from 'pg';
 import { AvailabilityRepository } from '../availability/availability.repository';
-import { AvailabilityService, depositCents } from '../availability/availability.controller';
-import { blockFor } from '../availability/engine';
+import { AvailabilityService, blockView, depositCents } from '../availability/availability.controller';
 import { notFound, ProblemException } from '../common/problem';
 import { Db } from '../db/db.module';
 import { ChargeStatus, PAYMENTS, PaymentProvider } from '../payments/payments';
@@ -11,7 +10,6 @@ import { ChargeStatus, PAYMENTS, PaymentProvider } from '../payments/payments';
 export interface HoldInput {
   clinic_id: string;
   service_id: string;
-  professional_id: string;
   starts_at: string;
   lead_id?: string;
   payment_method: 'pix' | 'credit_card';
@@ -108,23 +106,16 @@ export class BookingService {
         cancel_policy_version: clinic.cancel_policy_version,
       });
     }
-    if (!clinic) throw notFound('Clínica não encontrada');
+    if (!clinic || !clinic.active) throw notFound('Unidade não encontrada');
     const service = await this.repo.service(input.clinic_id, input.service_id);
     if (!service) throw notFound('Serviço não encontrado ou não reservável online');
 
     const starts = new Date(input.starts_at);
     if (Number.isNaN(starts.getTime())) throw new ProblemException(HttpStatus.BAD_REQUEST, 'invalid_request', 'starts_at inválido');
-    const day = DateTime.fromJSDate(starts, { zone: clinic.timezone }).toISODate()!;
 
-    // Revalida com o mesmo motor que mostrou o horário.
-    const daySlots = await this.availability.slots(clinic, service, day, day);
-    const match = daySlots.find((s) => s.professionalId === input.professional_id && Date.parse(s.startsAt) === starts.getTime());
-    const suggest = () =>
-      daySlots
-        .filter((s) => Date.parse(s.startsAt) >= starts.getTime())
-        .slice(0, 3)
-        .map((s) => ({ starts_at: s.startsAt, ends_at: s.endsAt, professional_id: s.professionalId, professional_name: s.professionalName }));
-    if (!match) throw slotTaken('Horário indisponível', suggest());
+    // Revalida com o mesmo motor que mostrou o horário (funcionamento, fechamento, antecedência, vagas).
+    const suggest = async () => (await this.availability.suggestions(clinic, service, starts)).map(blockView);
+    if (!(await this.availability.validBlock(clinic, service, starts))) throw slotTaken('Horário indisponível', await suggest());
 
     if (!this.payments.serverSideMethods.includes(input.payment_method)) {
       throw new ProblemException(HttpStatus.UNPROCESSABLE_ENTITY, 'payment_method_unavailable', 'Forma de pagamento indisponível no momento; use Pix');
@@ -132,13 +123,8 @@ export class BookingService {
 
     const price = service.price_cents;
     const amount = depositCents(price, clinic.deposit_pct);
+    // A reserva ocupa só o bloco de chegada; o fim registra a duração prevista do atendimento.
     const ends = new Date(starts.getTime() + service.duration_min * 60_000);
-    const block = blockFor(starts, {
-      durationMin: service.duration_min,
-      bufferBeforeMin: service.buffer_before_min,
-      bufferAfterMin: service.buffer_after_min,
-    });
-    const range = `[${new Date(block.start).toISOString()},${new Date(block.end).toISOString()})`;
 
     try {
       return await this.db.tx(async (c) => {
@@ -147,29 +133,18 @@ export class BookingService {
         if (this.payments.requiresPayerEmail && !customer.email) {
           throw new ProblemException(HttpStatus.UNPROCESSABLE_ENTITY, 'payer_email_required', 'Informe um e-mail para pagar pelo Mercado Pago');
         }
+        // Trava da unidade + recontagem: duas clientes não pegam a última vaga do bloco.
+        await this.availability.lockAndCheckCapacity(c, clinic, service, starts);
 
         const a = (
           await c.query<{ id: string; hold_expires_at: Date }>(
-            `INSERT INTO appointment (clinic_id, customer_id, service_id, professional_id, starts_at, ends_at, status, channel,
+            `INSERT INTO appointment (clinic_id, customer_id, service_id, starts_at, ends_at, status, channel,
                                       hold_expires_at, price_cents, deposit_cents, idempotency_key, cancel_policy_version)
-             VALUES ($1, $2, $3, $4, $5, $6, 'hold', $7, now() + ($8 || ' minutes')::interval, $9, $10, $11, $12)
+             VALUES ($1, $2, $3, $4, $5, 'hold', $6, now() + ($7 || ' minutes')::interval, $8, $9, $10, $11)
              RETURNING id, hold_expires_at`,
-            [input.clinic_id, customerId, service.id, input.professional_id, starts, ends, channel, clinic.hold_ttl_minutes, price, amount, idempotencyKey, input.cancel_policy_version],
+            [input.clinic_id, customerId, service.id, starts, ends, channel, clinic.hold_ttl_minutes, price, amount, idempotencyKey, input.cancel_policy_version],
           )
         ).rows[0];
-
-        // Trava no banco: o EXCLUDE de appointment_slot recusa sobreposição (23P01).
-        await c.query(
-          `INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) VALUES ($1, $2, 'professional', $3, $4)`,
-          [a.id, input.clinic_id, input.professional_id, range],
-        );
-        for (const rid of match.resourceIds) {
-          await c.query(
-            `INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during)
-             SELECT $1, $2, type, id, $4 FROM resource WHERE id = $3`,
-            [a.id, input.clinic_id, rid, range],
-          );
-        }
 
         const p = (
           await c.query<{ id: string }>(
@@ -200,7 +175,7 @@ export class BookingService {
         return this.view(a.id, c);
       });
     } catch (e: any) {
-      if (e?.code === '23P01') throw slotTaken('Esse horário acabou de ser reservado', suggest().filter((s) => s.starts_at !== match.startsAt));
+      if (e instanceof ProblemException && e.code === 'slot_taken') throw slotTaken(e.detail ?? 'As vagas desse horário acabaram', await suggest());
       throw e;
     }
   }
@@ -261,19 +236,25 @@ export class BookingService {
         await event(c, a.clinic_id, 'appointment.confirmed', 'appointment', a.id, { value_cents: p.amount_cents, channel: a.channel });
         await this.convertLead(c, a);
       } else if (a.status === 'expired') {
-        // Pagou depois do prazo: tenta recuperar o horário; se outro pegou, estorna.
-        await c.query('SAVEPOINT late');
-        try {
-          await c.query(`UPDATE appointment_slot SET active = true WHERE appointment_id = $1`, [a.id]);
+        // Pagou depois do prazo: recupera a vaga se o bloco ainda tiver; senão, estorna.
+        const clinic = await this.repo.clinic(a.clinic_id);
+        const service = await this.repo.serviceForStaff(a.clinic_id, a.service_id);
+        let room = !!clinic && !!service;
+        if (room) {
+          try {
+            await this.availability.lockAndCheckCapacity(c, clinic!, service!, a.starts_at, a.id);
+          } catch (e) {
+            if (!(e instanceof ProblemException)) throw e;
+            room = false;
+          }
+        }
+        if (room) {
           await c.query(`UPDATE appointment SET status = 'confirmed', updated_at = now() WHERE id = $1`, [a.id]);
-          await c.query('RELEASE SAVEPOINT late');
           await event(c, a.clinic_id, 'appointment.confirmed', 'appointment', a.id, { value_cents: p.amount_cents, late_payment: true });
           await this.convertLead(c, a);
-        } catch (e: any) {
-          if (e?.code !== '23P01') throw e;
-          await c.query('ROLLBACK TO SAVEPOINT late');
+        } else {
           await this.refundInTx(c, p, 'late_payment');
-          this.log.warn(`Pagamento atrasado estornado: horário de ${a.id} já foi ocupado`);
+          this.log.warn(`Pagamento atrasado estornado: o bloco de ${a.id} lotou`);
         }
       } else {
         // Cancelada ou em outro estado: dinheiro não pode ficar parado.

@@ -57,6 +57,7 @@ const ABAS = [
   { id: 'reservar', nome: 'Nova reserva', perm: 'reservar' },
   { id: 'retencao', nome: 'Retenção', perm: 'agenda' },
   { id: 'procedimentos', nome: 'Procedimentos', perm: 'catalogo' },
+  { id: 'unidades', nome: 'Unidades', perm: 'fechamentos' },
   { id: 'equipe', nome: 'Equipe', perm: 'equipe' },
   { id: 'conta', nome: 'Minha conta', perm: null },
 ];
@@ -118,14 +119,15 @@ function telaAgenda() {
         <button class="btn sec mini" data-acao="atualizar">Atualizar</button>
       </div>
     </div>
-    ${ag.modo === 'semana' ? semana(lista) : diaPorProfissional(lista)}`;
+    ${fechamentosDoPeriodo()}
+    ${ag.modo === 'semana' ? semana(lista) : diaPorBlocos(lista)}`;
 }
 
 function itemHtml(a) {
   return `<button class="item ${a.status}" data-ver="${a.id}">
     <span class="h">${hora(a.starts_at)} · ${esc(a.customer_name)}</span>
     <span>${esc(a.service_name)}</span>
-    <span class="sub">${esc(a.professional_name.replace(/ \(dev\)$/, ''))}${a.status !== 'confirmed' ? ' · ' + STATUS[a.status] : ''}${a.payment_at_clinic ? ' · paga na clínica' : ''}</span>
+    <span class="sub">${a.status !== 'confirmed' ? STATUS[a.status] : 'Confirmada'}${a.payment_at_clinic ? ' · paga na clínica' : ''}</span>
   </button>`;
 }
 
@@ -140,29 +142,36 @@ function semana(lista) {
   }).join('')}</div>`;
 }
 
-function diaPorProfissional(lista) {
+function fechamentosDoPeriodo() {
+  const f = s.ag.resp?.closures || [];
+  if (!f.length) return '';
+  return `<div class="cartao" style="border-color:#E9C4C4">${f.map((c) => `<div><b>Fechado</b> ${cap(fmt(c.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))}, ${hora(c.starts_at)}–${hora(c.ends_at)} · ${esc(c.reason)}</div>`).join('')}</div>`;
+}
+
+/** Dia por blocos de chegada: em cada bloco, quem vai chegar e a ordem real de chegada (check-in). */
+function diaPorBlocos(lista) {
   const r = s.ag.resp; const wd = wdDe(s.ag.dia);
-  const pros = r.professionals;
-  if (!pros.length) return '<p class="vazio">Nenhuma profissional cadastrada.</p>';
-  const turnos = r.hours.filter((h) => h.weekday === wd);
-  let ini = 8 * 60, fim = 20 * 60;
-  for (const h of turnos) { ini = Math.min(ini, hm(h.start)); fim = Math.max(fim, hm(h.end)); }
-  for (const a of lista) { ini = Math.min(ini, minutosDoDia(a.starts_at)); fim = Math.max(fim, minutosDoDia(a.ends_at)); }
-  ini = Math.floor(ini / 60) * 60; fim = Math.ceil(fim / 60) * 60;
-  const PX = 48 / 60, alt = (fim - ini) * PX;
-  const marcas = []; for (let m = ini; m <= fim; m += 60) marcas.push(`<div style="top:${(m - ini) * PX}px">${String(m / 60).padStart(2, '0')}h</div>`);
-  const col = (p) => {
-    const livre = turnos.filter((h) => h.professional_id === p.id).map((h) => `<div class="livre" style="top:${(hm(h.start) - ini) * PX}px;height:${(hm(h.end) - hm(h.start)) * PX}px"></div>`).join('');
-    const blocos = lista.filter((a) => a.professional_id === p.id).map((a) => {
-      const top = (minutosDoDia(a.starts_at) - ini) * PX, h = Math.max(22, (minutosDoDia(a.ends_at) - minutosDoDia(a.starts_at)) * PX - 2);
-      return `<button class="item bloco ${a.status}" data-ver="${a.id}" style="top:${top}px;height:${h}px"><span class="h">${hora(a.starts_at)} ${esc(a.customer_name)}</span><span>${esc(a.service_name)}</span></button>`;
-    }).join('');
-    return `<div class="trilho" style="height:${alt}px">${livre}${blocos}</div>`;
-  };
-  return `<div class="dia-grade" style="grid-template-columns:56px repeat(${pros.length}, minmax(170px,1fr))">
-    <div class="cab" style="border-left:0"></div>${pros.map((p) => `<div class="cab">${esc(p.name.replace(/ \(dev\)$/, ''))}</div>`).join('')}
-    <div class="horas" style="height:${alt}px">${marcas.join('')}</div>${pros.map(col).join('')}
-  </div><div class="sub">Faixa clara = horário de atendimento da profissional.</div>`;
+  const passo = r.clinic.block_minutes || 15, capU = r.clinic.unit_capacity_per_block || 2;
+  const turnos = r.hours.filter((h) => h.weekday === wd).sort((a, b) => a.start.localeCompare(b.start));
+  if (!turnos.length) return '<p class="vazio">A unidade não abre neste dia.</p>';
+  const NOMES = { manha: 'Manhã', tarde: 'Tarde', noite: 'Noite' };
+  const fechado = (min) => (r.closures || []).some((c) => { const a = minutosDoDia(c.starts_at), b = diaDe(c.ends_at) > s.ag.dia ? 24 * 60 : minutosDoDia(c.ends_at); return diaDe(c.starts_at) <= s.ag.dia && min >= a && min < b; });
+  const fila = lista.filter((a) => a.checked_in_at && ['in_service', 'completed'].includes(a.status)).sort((a, b) => a.checked_in_at.localeCompare(b.checked_in_at));
+  const ordem = new Map(fila.map((a, i) => [a.id, i + 1]));
+  const secoes = turnos.map((t) => {
+    const linhas = [];
+    for (let m = hm(t.start); m + passo <= hm(t.end); m += passo) {
+      const doBloco = lista.filter((a) => minutosDoDia(a.starts_at) === m);
+      const ocupam = doBloco.filter((a) => !['canceled'].includes(a.status)).length;
+      const rot = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      if (!doBloco.length && !fechado(m)) { linhas.push(`<div class="bloco-linha vazio-b"><span class="hb">${rot}</span><span class="sub">${capU} vaga(s)</span></div>`); continue; }
+      linhas.push(`<div class="bloco-linha"><span class="hb">${rot}</span><div class="bloco-itens">${fechado(m) ? '<span class="st canceled">Fechado</span>' : ''}
+        ${doBloco.map((a) => `<button class="item ${a.status}" data-ver="${a.id}"><span class="h">${ordem.has(a.id) ? `${ordem.get(a.id)}º · ` : ''}${esc(a.customer_name)}</span><span>${esc(a.service_name)}</span><span class="sub">${a.checked_in_at ? 'chegou ' + hora(a.checked_in_at) : STATUS[a.status]}${a.payment_at_clinic ? ' · paga na clínica' : ''}</span></button>`).join('')}
+        <span class="sub">${ocupam}/${capU}</span></div></div>`);
+    }
+    return `<section class="cartao" style="padding:0"><header style="padding:10px 14px;border-bottom:1px solid var(--linha)"><b>${NOMES[t.period]}</b> <span class="sub">${t.start}–${t.end}</span></header>${linhas.join('')}</section>`;
+  });
+  return `<div style="display:grid;gap:12px">${secoes.join('')}</div><div class="sub">Número antes do nome = ordem real de chegada (check-in). Cada bloco aceita ${capU} reserva(s).</div>`;
 }
 
 function gaveta() {
@@ -177,9 +186,10 @@ function gaveta() {
     <div class="cabeca"><h3>${esc(a.customer_name)}</h3><button class="btn sec mini" data-fechar="1">Fechar</button></div>
     <span class="st ${a.status}">${STATUS[a.status]}</span>
     <div class="linhas">
-      <div><span>Data</span><span>${cap(fmt(a.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${hora(a.starts_at)}–${hora(a.ends_at)}</span></div>
+      <div><span>Data</span><span>${cap(fmt(a.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))} · chegada ${hora(a.starts_at)}</span></div>
       <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div>
-      <div><span>Profissional</span><span>${esc(a.professional_name.replace(/ \(dev\)$/, ''))}</span></div>
+      ${a.professional_name ? `<div><span>Profissional</span><span>${esc(a.professional_name.replace(/ \(dev\)$/, ''))}</span></div>` : ''}
+      ${a.checked_in_at ? `<div><span>Chegou</span><span>${hora(a.checked_in_at)}</span></div>` : ''}
       <div><span>WhatsApp</span><span><a href="https://wa.me/${esc(a.customer_phone.replace('+', ''))}" target="_blank" rel="noopener">${esc(telBonito(a.customer_phone))}</a></span></div>
       ${a.customer_email ? `<div><span>E-mail</span><span>${esc(a.customer_email)}</span></div>` : ''}
       <div><span>Valor</span><span>${brl(a.price_cents)}</span></div>
@@ -214,11 +224,8 @@ function painelRetencao(a) {
       ${['remarcado', 'credito', 'mantido', 'cancelado'].map((o) => `<button data-retout="${o}" aria-pressed="${r.outcome === o}">${ACOES_RET[o]}</button>`).join('')}
     </div>
     ${r.outcome === 'remarcado' ? `
-      <div class="grade" style="grid-template-columns:1fr 1fr">
-        <label class="campo">Novo dia<select data-retcampo="day">${dias.map((d) => `<option value="${d}" ${d === r.day ? 'selected' : ''}>${rotuloDia(d, { weekday: 'short', day: 'numeric', month: 'short' })}</option>`).join('')}</select></label>
-        <label class="campo">Profissional<select data-retcampo="pro"><option value="">Qualquer uma</option>${(s.ag.resp?.professionals || []).map((p) => `<option value="${p.id}" ${p.id === r.pro ? 'selected' : ''}>${esc(p.name.replace(/ \(dev\)$/, ''))}</option>`).join('')}</select></label>
-      </div>
-      ${r.buscando ? '<p class="sub">Buscando horários…</p>' : r.slots?.length ? `<div class="slots">${r.slots.map((x, i) => `<button class="slot" data-retslot="${i}" aria-pressed="${r.slot === x}"><b>${hora(x.starts_at)}</b>${esc(x.professional_name.replace(/ \(dev\)$/, ''))}</button>`).join('')}</div>` : '<p class="sub">Sem horário livre neste dia.</p>'}` : ''}
+      <label class="campo">Novo dia<select data-retcampo="day">${dias.map((d) => `<option value="${d}" ${d === r.day ? 'selected' : ''}>${rotuloDia(d, { weekday: 'short', day: 'numeric', month: 'short' })}</option>`).join('')}</select></label>
+      ${r.buscando ? '<p class="sub">Buscando horários…</p>' : r.slots?.length ? `<div class="slots">${r.slots.map((x, i) => `<button class="slot" data-retslot="${i}" aria-pressed="${r.slot === x}"><b>${hora(x.starts_at)}</b>${x.period_label}</button>`).join('')}</div>` : '<p class="sub">Sem horário livre neste dia.</p>'}` : ''}
     ${r.outcome === 'credito' ? (pago ? `<div class="sub">A reserva é cancelada sem estorno e ${brl(pago)} ficam como crédito da cliente para a próxima reserva.</div>` : '<p class="erro">Esta reserva não tem valor pago. Remarque ou cancele.</p>') : ''}
     ${r.outcome === 'cancelado' ? `<div class="sub">${pago && a.paid_cents ? `Devolve ${brl(a.paid_cents)} pelo mesmo Pix.` : 'Sem valor a devolver.'} Use só depois de oferecer remarcação e crédito.</div>` : ''}
     ${r.outcome === 'mantido' ? '<div class="sub">Registra o contato e mantém a reserva como está.</div>' : ''}
@@ -228,7 +235,7 @@ function painelRetencao(a) {
 const podeConfirmarRet = (a) => { const r = s.ret; if (!r?.reason || !r.outcome) return false; if (r.outcome === 'remarcado') return !!r.slot; if (r.outcome === 'credito') return !!(a.paid_cents || a.credit_used_cents); return true; };
 async function buscarRemarcacao() {
   const r = s.ret; r.slot = null; r.slots = []; r.buscando = true; render();
-  try { r.slots = (await api(`/staff/appointments/${r.id}/reschedule-options?day=${r.day}${r.pro ? '&professional_id=' + r.pro : ''}`)).slots; } catch (e) { aviso(e.message); }
+  try { r.slots = (await api(`/staff/appointments/${r.id}/reschedule-options?day=${r.day}`)).slots; } catch (e) { aviso(e.message); }
   r.buscando = false; render();
 }
 
@@ -262,16 +269,15 @@ function telaRetencao() {
 
 // ---------------------------------------------------------------- nova reserva
 async function garantirCatalogo() {
-  if (s.servicos.length && s.pros.length) return;
-  const [sv, pr] = await Promise.all([api('/staff/services'), api('/staff/professionals')]);
-  s.servicos = sv.data; s.pros = pr.data;
+  if (s.servicos.length) return;
+  s.servicos = (await api('/staff/services')).data;
 }
 async function buscarSlots() {
   const rv = s.rv; rv.slot = null; rv.slots = [];
   if (!rv.serviceId) return render();
   rv.dia ||= hoje(); rv.ocupado = true; render();
   try {
-    const r = await api(`/staff/availability?service_id=${rv.serviceId}&from=${rv.dia}&to=${rv.dia}${rv.proId ? '&professional_id=' + rv.proId : ''}`);
+    const r = await api(`/staff/availability?service_id=${rv.serviceId}&from=${rv.dia}&to=${rv.dia}`);
     rv.slots = r.slots;
   } catch (e) { aviso(e.message); }
   rv.ocupado = false; render();
@@ -287,7 +293,7 @@ function telaReservar() {
       <span class="st completed" style="justify-self:start">Reserva confirmada</span>
       <h2>${esc(a.customer_name)}</h2>
       <div class="linhas"><div><span>Quando</span><span>${cap(fmt(a.starts_at, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${hora(a.starts_at)}</span></div>
-      <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div><div><span>Profissional</span><span>${esc(a.professional_name.replace(/ \(dev\)$/, ''))}</span></div>
+      <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div>
       <div><span>Valor</span><span>${brl(a.price_cents)} · paga na clínica</span></div></div>
       <div class="acoes"><button class="btn" data-acao="nova-reserva">Fazer outra reserva</button>${pode('agenda') ? '<button class="btn sec" data-aba="agenda">Ver na agenda</button>' : ''}</div></div>`;
   }
@@ -297,12 +303,11 @@ function telaReservar() {
     <section class="cartao" style="display:grid;gap:14px">
       <div class="grade">
         <label class="campo">Procedimento<select data-rv="serviceId"><option value="">Escolha…</option>${s.servicos.map((x) => `<option value="${x.id}" ${x.id === rv.serviceId ? 'selected' : ''}>${esc(x.name)} · ${brl(x.price_cents)}</option>`).join('')}</select></label>
-        <label class="campo">Profissional<select data-rv="proId"><option value="">Qualquer uma</option>${s.pros.filter((p) => !serv || serv.professional_ids.includes(p.id)).map((p) => `<option value="${p.id}" ${p.id === rv.proId ? 'selected' : ''}>${esc(p.name.replace(/ \(dev\)$/, ''))}</option>`).join('')}</select></label>
         <label class="campo">Data<select data-rv="dia">${dias.map((d) => `<option value="${d}" ${d === rv.dia ? 'selected' : ''}>${rotuloDia(d, { weekday: 'short', day: 'numeric', month: 'short' })}</option>`).join('')}</select></label>
       </div>
       ${!rv.serviceId ? '<p class="vazio">Escolha o procedimento para ver os horários.</p>'
         : rv.ocupado ? '<p class="vazio">Buscando horários…</p>'
-        : rv.slots.length ? `<div class="slots">${rv.slots.map((x, i) => `<button class="slot" data-slot="${i}" aria-pressed="${rv.slot === x}"><b>${hora(x.starts_at)}</b>${esc(x.professional_name.replace(/ \(dev\)$/, ''))}</button>`).join('')}</div>`
+        : rv.slots.length ? `<div class="slots">${rv.slots.map((x, i) => `<button class="slot" data-slot="${i}" aria-pressed="${rv.slot === x}"><b>${hora(x.starts_at)}</b>${x.unit_left} vaga${x.unit_left > 1 ? 's' : ''}</button>`).join('')}</div>`
         : '<p class="vazio">Sem horário livre neste dia.</p>'}
     </section>
     <form id="f-reserva" class="cartao" style="display:grid;gap:12px" novalidate>
@@ -321,7 +326,7 @@ function telaReservar() {
 
 // ---------------------------------------------------------------- procedimentos
 function telaProcedimentos() {
-  if (!s.pros.length) { garantirCatalogo().then(render).catch((e) => aviso(e.message)); return '<p class="vazio">Carregando…</p>'; }
+  if (!s.servicos.length && !s.catalogoCarregado) { garantirCatalogo().then(() => { s.catalogoCarregado = true; render(); }).catch((e) => aviso(e.message)); return '<p class="vazio">Carregando…</p>'; }
   const e = s.editServ;
   const linha = (x) => `<tr>
     <td><b>${esc(x.name)}</b><div class="sub">${esc(x.category)}</div></td>
@@ -336,7 +341,7 @@ function telaProcedimentos() {
     <tbody>${s.servicos.map(linha).join('') || '<tr><td colspan="5" class="vazio">Nenhum procedimento.</td></tr>'}</tbody></table>`;
 }
 function formServico(id) {
-  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, needs_room: true, professional_ids: s.pros.map((p) => p.id) } : s.servicos.find((v) => v.id === id);
+  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, capacity_per_block: 3 } : s.servicos.find((v) => v.id === id);
   if (!x) return '';
   return `<form id="f-servico" class="cartao" style="display:grid;gap:14px" novalidate>
     <h3>${id === 'novo' ? 'Novo procedimento' : 'Editar ' + esc(x.name)}</h3>
@@ -346,16 +351,89 @@ function formServico(id) {
       <label class="campo">Duração (min)<input type="number" name="duration_min" min="5" max="600" step="5" value="${x.duration_min}" required></label>
       <label class="campo">Intervalo depois (min)<input type="number" name="buffer_after_min" min="0" max="120" step="5" value="${x.buffer_after_min}"></label>
       <label class="campo">Categoria<input type="text" name="category" value="${esc(x.category)}"></label>
+      <label class="campo">Vagas por horário<input type="number" name="capacity_per_block" min="1" max="50" value="${x.capacity_per_block ?? 3}" required></label>
     </div>
     <div style="display:flex;gap:18px;flex-wrap:wrap">
       <label class="check"><input type="checkbox" name="bookable_online" ${x.bookable_online ? 'checked' : ''}> Aparece no site para a cliente</label>
       <label class="check"><input type="checkbox" name="requires_anamnesis" ${x.requires_anamnesis ? 'checked' : ''}> Pede ficha de saúde</label>
-      <label class="check"><input type="checkbox" name="needs_room" ${x.needs_room ? 'checked' : ''}> Ocupa uma sala</label>
     </div>
-    <fieldset style="border:0;padding:0;margin:0;display:grid;gap:8px"><legend class="campo" style="font-weight:600;font-size:13px;margin-bottom:6px">Quem faz</legend>
-      <div style="display:flex;gap:18px;flex-wrap:wrap">${s.pros.map((p) => `<label class="check"><input type="checkbox" name="pro" value="${p.id}" ${x.professional_ids.includes(p.id) ? 'checked' : ''}> ${esc(p.name.replace(/ \(dev\)$/, ''))}</label>`).join('')}</div></fieldset>
+    <div class="sub">Vagas por horário: quantas reservas deste procedimento cabem em cada bloco de chegada. O limite da unidade (somando todos) vale junto.</div>
     <div class="acoes"><button class="btn" type="submit">Salvar</button><button class="btn sec" type="button" data-editar="">Cancelar</button>
       ${id !== 'novo' ? `<button class="btn perigo" type="button" data-remover="${id}" style="margin-left:auto">Remover procedimento</button>` : ''}</div>
+  </form>`;
+}
+
+// ---------------------------------------------------------------- unidades e fechamentos
+const DIAS_SEM = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const PERIODOS_U = [['manha', 'Manhã'], ['tarde', 'Tarde'], ['noite', 'Noite']];
+async function carregarUnidades() {
+  try {
+    const r = await api('/staff/units');
+    s.un = { lista: r.data, sel: s.un?.sel && r.data.some((u) => u.id === s.un.sel) ? s.un.sel : r.data[0]?.id, editar: null, fech: [], afetadas: s.un?.afetadas || null };
+    if (s.un.sel) s.un.fech = (await api(`/staff/units/${s.un.sel}/closures?from=${hoje()}&to=${somaDias(hoje(), 90)}`)).data;
+  } catch (e) { aviso(e.message); s.un = { lista: [], fech: [] }; }
+  render();
+}
+function telaUnidades() {
+  if (!s.un) { carregarUnidades(); return '<p class="vazio">Carregando…</p>'; }
+  const u = s.un.lista.find((x) => x.id === s.un.sel);
+  const admin = pode('unidades');
+  const horarios = (x) => [1, 2, 3, 4, 5, 6, 0].map((d) => { const hs = x.hours.filter((h) => h.weekday === d); return `<tr><td>${DIAS_SEM[d]}</td>${PERIODOS_U.map(([p]) => { const h = hs.find((y) => y.period === p); return `<td>${h ? `${h.start}–${h.end}` : '<span class="sub">fechado</span>'}</td>`; }).join('')}</tr>`; }).join('');
+  return `<div class="cabeca"><div><h2>Unidades</h2><div class="sub">Funcionamento, vagas por horário e fechamentos de agenda.</div></div>
+      ${admin ? '<button class="btn" data-un="nova">Adicionar unidade</button>' : ''}</div>
+    ${s.un.lista.length > 1 ? `<div class="grupo">${s.un.lista.map((x) => `<button data-unsel="${x.id}" aria-pressed="${x.id === s.un.sel}">${esc(x.name)}</button>`).join('')}</div>` : ''}
+    ${s.un.editar ? formUnidade(s.un.editar === 'nova' ? null : u) : ''}
+    ${u && !s.un.editar ? `<section class="cartao" style="display:grid;gap:10px">
+      <div class="cabeca"><div><h3>${esc(u.name)} ${u.active ? '' : '<span class="st canceled">fora do site</span>'}</h3><div class="sub">/${esc(u.slug)}${u.address ? ' · ' + esc(u.address) : ''}</div></div>
+        ${admin ? `<div class="acoes"><button class="btn sec mini" data-un="editar">Editar</button><button class="btn perigo mini" data-un="arquivar">Remover</button></div>` : ''}</div>
+      <div class="grade">
+        <div><div class="sub">Vagas por horário (unidade)</div><b>${u.unit_capacity_per_block}</b></div>
+        <div><div class="sub">Antecedência mínima</div><b>${u.min_lead_minutes} min</b></div>
+        <div><div class="sub">Agenda aberta</div><b>${u.booking_horizon_days} dias</b></div>
+        <div><div class="sub">WhatsApp</div><b>${esc(telBonito(u.whatsapp_e164 || ''))}</b></div>
+        <div><div class="sub">Responsável técnico</div><b>${u.rt_name ? esc(u.rt_name) + (u.rt_registry ? ' · ' + esc(u.rt_registry) : '') : '<span class="sub">a preencher</span>'}</b></div>
+      </div>
+      <table class="tabela"><thead><tr><th>Dia</th>${PERIODOS_U.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${horarios(u)}</tbody></table>
+    </section>` : ''}
+    ${u ? `<section class="cartao" style="display:grid;gap:12px">
+      <h3>Fechar dia ou período</h3>
+      <div class="sub">O site para de vender os horários na hora. Reservas já feitas no trecho não são canceladas: a lista aparece abaixo para a equipe avisar e remarcar.</div>
+      <form id="f-fechar" class="grade" novalidate>
+        <label class="campo">Dia<input type="date" name="date" min="${hoje()}" required></label>
+        <label class="campo">Trecho<select name="period"><option value="dia">Dia inteiro</option>${PERIODOS_U.map(([p, n]) => `<option value="${p}">${n}</option>`).join('')}</select></label>
+        <label class="campo" style="grid-column:span 2">Motivo<input type="text" name="reason" maxlength="200" placeholder="Ex.: feriado, treinamento, manutenção" required></label>
+        <div style="align-self:end"><button class="btn" type="submit">Fechar</button></div>
+      </form>
+      ${s.un.afetadas ? `<div class="cartao" style="background:var(--fundo)"><b>${s.un.afetadas.length ? `${s.un.afetadas.length} reserva(s) no trecho fechado: avise e remarque` : 'Nenhuma reserva no trecho fechado.'}</b>
+        ${s.un.afetadas.map((a) => `<div>${hora(a.starts_at)} · ${esc(a.customer_name)} · <a href="https://wa.me/${esc(a.customer_phone.replace('+', ''))}" target="_blank" rel="noopener">${esc(telBonito(a.customer_phone))}</a></div>`).join('')}</div>` : ''}
+      ${s.un.fech.length ? `<table class="tabela"><thead><tr><th>Fechado</th><th>Motivo</th><th class="opc">Por</th><th></th></tr></thead><tbody>
+        ${s.un.fech.map((c) => `<tr><td>${cap(fmt(c.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))}, ${hora(c.starts_at)}–${diaDe(c.ends_at) > diaDe(c.starts_at) ? '24:00' : hora(c.ends_at)}</td><td>${esc(c.reason)}</td><td class="opc">${esc(c.by || '')}</td><td class="num"><button class="btn sec mini" data-reabrir="${c.id}">Reabrir</button></td></tr>`).join('')}</tbody></table>` : '<p class="sub">Nenhum fechamento nos próximos 90 dias.</p>'}
+    </section>` : ''}`;
+}
+function formUnidade(u) {
+  const x = u || { name: 'VERAZ ', slug: '', address: '', whatsapp_e164: '', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30, rt_name: '', rt_registry: '', active: true,
+    hours: [1, 2, 3, 4, 5, 6].flatMap((d) => [{ weekday: d, period: 'manha', start: '10:00', end: '13:00' }, { weekday: d, period: 'tarde', start: '13:00', end: '18:00' }, { weekday: d, period: 'noite', start: '18:00', end: '20:00' }]) };
+  const h = (d, p) => x.hours.find((y) => y.weekday === d && y.period === p);
+  return `<form id="f-unidade" class="cartao" style="display:grid;gap:14px" novalidate>
+    <h3>${u ? 'Editar ' + esc(u.name) : 'Nova unidade'}</h3>
+    <div class="grade">
+      <label class="campo">Nome<input type="text" name="name" value="${esc(x.name)}" required></label>
+      <label class="campo">Endereço curto (site)<input type="text" name="slug" value="${esc(x.slug)}" placeholder="penha" required></label>
+      <label class="campo" style="grid-column:span 2">Endereço<input type="text" name="address" value="${esc(x.address || '')}"></label>
+      <label class="campo">WhatsApp<input type="tel" name="whats" value="${esc(x.whatsapp_e164 ? telBonito(x.whatsapp_e164) : '')}" placeholder="(11) 91962-6530" required></label>
+      <label class="campo">Vagas por horário<input type="number" name="unit_capacity_per_block" min="1" max="50" value="${x.unit_capacity_per_block}"></label>
+      <label class="campo">Antecedência mínima (min)<input type="number" name="min_lead_minutes" min="0" max="2880" step="15" value="${x.min_lead_minutes}"></label>
+      <label class="campo">Agenda aberta (dias)<input type="number" name="booking_horizon_days" min="1" max="180" value="${x.booking_horizon_days}"></label>
+      <label class="campo">Responsável técnico<input type="text" name="rt_name" value="${esc(x.rt_name || '')}"></label>
+      <label class="campo">Registro no conselho<input type="text" name="rt_registry" value="${esc(x.rt_registry || '')}" placeholder="CRBM 00.000"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Aparece no site para agendamento</label>
+    <table class="tabela"><thead><tr><th>Dia</th>${PERIODOS_U.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>
+      ${[1, 2, 3, 4, 5, 6, 0].map((d) => `<tr><td>${DIAS_SEM[d]}</td>${PERIODOS_U.map(([p]) => { const v = h(d, p); return `<td><label class="check" style="font-size:12px"><input type="checkbox" name="on-${d}-${p}" ${v ? 'checked' : ''}> abre</label>
+        <div style="display:flex;gap:4px;margin-top:4px"><input type="text" name="ini-${d}-${p}" value="${v?.start || ''}" placeholder="10:00" style="height:34px;width:70px"><input type="text" name="fim-${d}-${p}" value="${v?.end || ''}" placeholder="13:00" style="height:34px;width:70px"></div></td>`; }).join('')}</tr>`).join('')}
+    </tbody></table>
+    <div class="sub">O fim do período é exclusivo: tarde 13:00–18:00 tem o último horário às 17:45.</div>
+    <div class="acoes"><button class="btn" type="submit">Salvar</button><button class="btn sec" type="button" data-un="cancelar">Cancelar</button></div>
   </form>`;
 }
 
@@ -390,7 +468,7 @@ function telaConta() {
   <div><button class="btn sec" data-acao="sair">Sair do painel</button></div>`;
 }
 
-const TELAS = { retencao: telaRetencao, agenda: telaAgenda, reservar: telaReservar, procedimentos: telaProcedimentos, equipe: telaEquipe, conta: telaConta };
+const TELAS = { unidades: telaUnidades, retencao: telaRetencao, agenda: telaAgenda, reservar: telaReservar, procedimentos: telaProcedimentos, equipe: telaEquipe, conta: telaConta };
 
 // ---------------------------------------------------------------- eventos
 document.addEventListener('click', async (ev) => {
@@ -412,6 +490,20 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (b.dataset.slot) { s.rv.slot = s.rv.slots[Number(b.dataset.slot)]; return render(); }
+  if (b.dataset.unsel) { s.un.sel = b.dataset.unsel; s.un.afetadas = null; return carregarUnidades(); }
+  if (b.dataset.un === 'nova') { s.un.editar = 'nova'; return render(); }
+  if (b.dataset.un === 'editar') { s.un.editar = 'editar'; return render(); }
+  if (b.dataset.un === 'cancelar') { s.un.editar = null; return render(); }
+  if (b.dataset.un === 'arquivar') {
+    if (!confirm('Remover esta unidade? Ela sai do site. Só é possível sem reservas futuras.')) return;
+    try { await api(`/staff/units/${s.un.sel}`, { method: 'DELETE' }); aviso('Unidade removida.'); s.un.sel = null; return carregarUnidades(); } catch (e) { aviso(e.message); }
+    return;
+  }
+  if (b.dataset.reabrir) {
+    if (!confirm('Reabrir este trecho? O site volta a vender esses horários.')) return;
+    try { await api(`/staff/units/${s.un.sel}/closures/${b.dataset.reabrir}`, { method: 'DELETE' }); aviso('Trecho reaberto.'); s.un.afetadas = null; s.ag.resp = null; return carregarUnidades(); } catch (e) { aviso(e.message); }
+    return;
+  }
   if (b.dataset.rtdias) { s.rt = { dias: Number(b.dataset.rtdias) }; return render(); }
   if (b.dataset.ret === 'abrir') { s.ret = { id: s.ag.sel, reason: '', note: '', outcome: '' }; return render(); }
   if (b.dataset.ret === 'fechar') { s.ret = null; return render(); }
@@ -420,7 +512,7 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.ret === 'confirmar') {
     const r = s.ret;
     if (r.outcome === 'cancelado' && !confirm('Cancelar a reserva? Se houver pagamento, o valor é devolvido à cliente.')) return;
-    const body = { outcome: r.outcome, reason: r.reason, note: r.note || undefined, ...(r.outcome === 'remarcado' ? { starts_at: r.slot.starts_at, professional_id: r.slot.professional_id } : {}) };
+    const body = { outcome: r.outcome, reason: r.reason, note: r.note || undefined, ...(r.outcome === 'remarcado' ? { starts_at: r.slot.starts_at } : {}) };
     try {
       const resp = await api(`/staff/appointments/${r.id}/retention`, { method: 'POST', body });
       const msg = { remarcado: `Remarcado para ${fmt(resp.appointment.starts_at, { weekday: 'short', day: 'numeric', month: 'short' })} às ${hora(resp.appointment.starts_at)}.`, credito: `Crédito de ${brl(resp.credit?.amount_cents || 0)} guardado para a cliente.`, mantido: 'Contato registrado. Reserva mantida.', cancelado: resp.refund ? 'Cancelada. Valor devolvido à cliente.' : 'Reserva cancelada.' }[r.outcome];
@@ -494,7 +586,7 @@ document.addEventListener('submit', async (ev) => {
       if (!Number.isFinite(price)) throw new Error('Valor inválido.');
       if (!d.consent) throw new Error('Confirme a autorização de uso dos dados.');
       const r = await api('/staff/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
-        service_id: s.rv.serviceId, professional_id: s.rv.slot.professional_id, starts_at: s.rv.slot.starts_at,
+        service_id: s.rv.serviceId, starts_at: s.rv.slot.starts_at,
         customer: { name: d.name.trim(), phone_e164: phone, email: d.email.trim() || undefined }, price_cents: price, notes: d.notes.trim() || undefined, credit_id: d.credit_id || undefined,
       } });
       s.rv.feito = r; s.ag.resp = null; aviso('Reserva confirmada na agenda.'); return render();
@@ -503,12 +595,34 @@ document.addEventListener('submit', async (ev) => {
       const price = parseBRL(d.price);
       if (!Number.isFinite(price)) throw new Error('Preço inválido.');
       const body = { name: d.name.trim(), category: (d.category || 'estetica').trim(), price_cents: price, duration_min: Number(d.duration_min), buffer_after_min: Number(d.buffer_after_min || 0),
-        bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, needs_room: !!d.needs_room, professional_ids: [...f.querySelectorAll('[name=pro]:checked')].map((x) => x.value) };
-      if (body.bookable_online && !body.professional_ids.length) throw new Error('Para aparecer no site, marque quem faz o procedimento.');
+        bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, capacity_per_block: Number(d.capacity_per_block || 3) };
       const novo = s.editServ === 'novo';
       const r = await api(novo ? '/staff/services' : `/staff/services/${s.editServ}`, { method: novo ? 'POST' : 'PATCH', body });
       s.servicos = novo ? [...s.servicos, r].sort((a, b) => a.name.localeCompare(b.name)) : s.servicos.map((x) => (x.id === r.id ? r : x));
       s.editServ = null; aviso(novo ? 'Procedimento criado.' : 'Procedimento atualizado.'); return render();
+    }
+    if (f.id === 'f-fechar') {
+      if (!d.date) throw new Error('Escolha o dia.');
+      if ((d.reason || '').trim().length < 3) throw new Error('Informe o motivo.');
+      if (!confirm('Fechar este trecho? O site para de vender esses horários na hora.')) return;
+      const r = await api(`/staff/units/${s.un.sel}/closures`, { method: 'POST', body: { date: d.date, period: d.period, reason: d.reason.trim() } });
+      aviso('Trecho fechado.'); s.ag.resp = null; s.un.afetadas = r.affected; return carregarUnidades();
+    }
+    if (f.id === 'f-unidade') {
+      const whats = telE164(d.whats || '');
+      if (!whats) throw new Error('WhatsApp com DDD, 11 dígitos.');
+      const hours = [];
+      for (const dd of [0, 1, 2, 3, 4, 5, 6]) for (const [p] of PERIODOS_U) {
+        if (!d[`on-${dd}-${p}`]) continue;
+        const ini = (d[`ini-${dd}-${p}`] || '').trim(), fim = (d[`fim-${dd}-${p}`] || '').trim();
+        if (!/^\d{2}:\d{2}$/.test(ini) || !/^\d{2}:\d{2}$/.test(fim)) throw new Error(`Horário inválido em ${DIAS_SEM[dd]}, ${p}. Use HH:MM.`);
+        hours.push({ weekday: dd, period: p, start: ini, end: fim });
+      }
+      const body = { name: d.name.trim(), slug: d.slug.trim().toLowerCase(), address: d.address.trim() || null, whatsapp_e164: whats, unit_capacity_per_block: Number(d.unit_capacity_per_block),
+        min_lead_minutes: Number(d.min_lead_minutes), booking_horizon_days: Number(d.booking_horizon_days), rt_name: d.rt_name.trim() || null, rt_registry: d.rt_registry.trim() || null, active: !!d.active, hours };
+      const nova = s.un.editar === 'nova';
+      const r = await api(nova ? '/staff/units' : `/staff/units/${s.un.sel}`, { method: nova ? 'POST' : 'PATCH', body });
+      aviso(nova ? 'Unidade criada.' : 'Unidade atualizada.'); s.un.sel = r.id; s.ag.resp = null; return carregarUnidades();
     }
     if (f.id === 'f-user') {
       const r = await api('/staff/users', { method: 'POST', body: { name: d.name.trim(), email: d.email.trim(), role: d.role, password: d.password } });
