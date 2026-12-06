@@ -15,6 +15,7 @@ export interface HoldInput {
   starts_at: string;
   lead_id?: string;
   payment_method: 'pix' | 'credit_card';
+  cancel_policy_version: number;
 }
 
 type Channel = 'site' | 'whatsapp_agent' | 'reception' | 'professional';
@@ -102,6 +103,11 @@ export class BookingService {
     }
 
     const clinic = await this.repo.clinic(input.clinic_id);
+    if (clinic && input.cancel_policy_version !== clinic.cancel_policy_version) {
+      throw new ProblemException(HttpStatus.UNPROCESSABLE_ENTITY, 'cancel_policy_outdated', 'A política de cancelamento mudou. Leia de novo e confirme.', {
+        cancel_policy_version: clinic.cancel_policy_version,
+      });
+    }
     if (!clinic) throw notFound('Clínica não encontrada');
     const service = await this.repo.service(input.clinic_id, input.service_id);
     if (!service) throw notFound('Serviço não encontrado ou não reservável online');
@@ -145,10 +151,10 @@ export class BookingService {
         const a = (
           await c.query<{ id: string; hold_expires_at: Date }>(
             `INSERT INTO appointment (clinic_id, customer_id, service_id, professional_id, starts_at, ends_at, status, channel,
-                                      hold_expires_at, price_cents, deposit_cents, idempotency_key)
-             VALUES ($1, $2, $3, $4, $5, $6, 'hold', $7, now() + ($8 || ' minutes')::interval, $9, $10, $11)
+                                      hold_expires_at, price_cents, deposit_cents, idempotency_key, cancel_policy_version)
+             VALUES ($1, $2, $3, $4, $5, $6, 'hold', $7, now() + ($8 || ' minutes')::interval, $9, $10, $11, $12)
              RETURNING id, hold_expires_at`,
-            [input.clinic_id, customerId, service.id, input.professional_id, starts, ends, channel, clinic.hold_ttl_minutes, price, amount, idempotencyKey],
+            [input.clinic_id, customerId, service.id, input.professional_id, starts, ends, channel, clinic.hold_ttl_minutes, price, amount, idempotencyKey, input.cancel_policy_version],
           )
         ).rows[0];
 
@@ -326,6 +332,22 @@ export class BookingService {
   }
 
   // ----------------------------------------------------------- cancelar
+  /**
+   * A cliente só desiste de reserva ainda não paga. Reserva paga é cancelada ou remarcada
+   * pela equipe, no WhatsApp, onde há chance de manter a venda.
+   */
+  async cancelByCustomer(appointmentId: string, customerId: string, reason?: string) {
+    const a = (await this.db.query<{ status: string; customer_id: string; clinic_id: string }>(`SELECT status, customer_id, clinic_id FROM appointment WHERE id = $1`, [appointmentId]))[0];
+    if (!a || a.customer_id !== customerId) throw notFound('Reserva não encontrada');
+    if (a.status !== 'hold') {
+      const c = await this.repo.clinic(a.clinic_id);
+      throw new ProblemException(HttpStatus.CONFLICT, 'cancel_via_whatsapp', 'Para remarcar ou cancelar, fale com a nossa equipe pelo WhatsApp.', {
+        whatsapp_e164: c?.whatsapp_e164 ?? null,
+      });
+    }
+    return this.cancel(appointmentId, { customerId }, reason);
+  }
+
   async cancel(appointmentId: string, by: { customerId?: string; staff?: boolean }, reason?: string) {
     return this.db.tx(async (c) => {
       const a = (await c.query(`SELECT * FROM appointment WHERE id = $1 FOR UPDATE`, [appointmentId])).rows[0];

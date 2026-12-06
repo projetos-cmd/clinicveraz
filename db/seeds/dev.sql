@@ -12,6 +12,10 @@ INSERT INTO professional (id, organization_id, name, council, council_number, co
   ('33333333-3333-3333-3333-333333333331', '11111111-1111-1111-1111-111111111111', 'Dra. Ana (dev)', 'CRM', '000000', 'SP'),
   ('33333333-3333-3333-3333-333333333332', '11111111-1111-1111-1111-111111111111', 'Dra. Bia (dev)', 'CRO', '000000', 'SP');
 
+UPDATE clinic SET whatsapp_e164 = '+5511919626530',
+  cancel_policy_text = 'O horário fica garantido depois que o pagamento é confirmado. Remarcações e cancelamentos são feitos somente com a nossa equipe, pelo WhatsApp (11) 91962-6530: o site não cancela reservas. Fale com a gente o quanto antes; primeiro tentamos encontrar um novo horário para você. Se o cancelamento for confirmado pela equipe, o valor pago é devolvido integralmente pelo mesmo meio de pagamento.'
+  WHERE whatsapp_e164 IS NULL;
+
 INSERT INTO clinic_professional VALUES
   ('22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333331'),
   ('22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333332');

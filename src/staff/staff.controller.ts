@@ -9,6 +9,8 @@ import { BookingModule } from '../booking/booking.controller';
 import { BookingService } from '../booking/booking.service';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
+import { StaffRetentionController } from './staff-retention.controller';
+import { DAY, PHONE, ROLE, UUID, appointmentRows, audit, clinicFor, conflict, parse } from './staff-common';
 import {
   PASSWORD_RULE,
   ROLE_LABEL,
@@ -23,35 +25,6 @@ import {
   permissionsOf,
   validPassword,
 } from './staff-auth';
-
-const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'UUID inválido');
-const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'data no formato AAAA-MM-DD');
-const ROLE = z.enum(['admin', 'gerente', 'vendedor', 'recepcao']);
-const PHONE = z.string().regex(/^\+[1-9][0-9]{7,14}$/, 'telefone no formato +5511999990000');
-
-function parse<T>(schema: z.ZodType<T>, body: unknown): T {
-  const r = schema.safeParse(body ?? {});
-  if (!r.success) throw badRequest(r.error.issues.map((i) => `${i.path.join('.') || 'corpo'}: ${i.message}`).join('; '));
-  return r.data;
-}
-const conflict = (detail: string) => new ProblemException(HttpStatus.CONFLICT, 'conflict', detail);
-
-async function audit(c: PoolClient | Db, staff: StaffUser, action: string, entity: string, id: string, before: unknown, after: unknown) {
-  const sql = `INSERT INTO audit_log (actor_type, actor_id, action, entity_type, entity_id, before, after) VALUES ('user', $1, $2, $3, $4, $5, $6)`;
-  const args = [staff.id, action, entity, id, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null];
-  if (c instanceof Db) await c.query(sql, args);
-  else await c.query(sql, args);
-}
-
-/** Clínica da organização da pessoa (a primeira, se não vier na URL). */
-async function clinicFor(db: Db, repo: AvailabilityRepository, staff: StaffUser, clinicId?: string): Promise<ClinicRow> {
-  const id =
-    clinicId ??
-    (await db.query<{ id: string }>(`SELECT id FROM clinic WHERE organization_id = $1 ORDER BY created_at LIMIT 1`, [staff.organization_id]))[0]?.id;
-  const ok = id && (await db.query(`SELECT 1 FROM clinic WHERE id = $1 AND organization_id = $2`, [id, staff.organization_id]))[0];
-  if (!ok) throw notFound('Clínica não encontrada');
-  return (await repo.clinic(id))!;
-}
 
 // ================================================================== login e conta
 const Login = z.object({ email: z.string().email(), password: z.string().min(1).max(200) });
@@ -246,6 +219,7 @@ const StaffBooking = z.object({
   customer: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE, email: z.string().email().optional().or(z.literal('').transform(() => undefined)) }),
   price_cents: z.number().int().min(0).max(100_000_00).optional(),
   notes: z.string().trim().max(500).optional(),
+  credit_id: UUID.optional(),
 });
 const StatusChange = z.object({ status: z.enum(['in_service', 'completed', 'no_show', 'canceled']), reason: z.string().trim().max(300).optional() });
 const ALLOWED: Record<string, string[]> = { in_service: ['confirmed'], completed: ['confirmed', 'in_service'], no_show: ['confirmed'] };
@@ -316,14 +290,27 @@ export class StaffAgendaController {
            SELECT $1, 'service', 'equipe-v1', $2 WHERE NOT EXISTS (SELECT 1 FROM consent WHERE customer_id = $1 AND purpose = 'service' AND revoked_at IS NULL)`,
           [cust.id, JSON.stringify({ channel: 'staff', staff_id: u.id })],
         );
+        // Crédito de uma reserva anterior: tem de ser desta cliente e ainda não usado.
+        let credit: { id: string; amount_cents: number } | undefined;
+        if (b.credit_id) {
+          credit = (
+            await c.query<{ id: string; amount_cents: number }>(
+              `SELECT id, amount_cents FROM customer_credit WHERE id = $1 AND customer_id = $2 AND used_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > now()) FOR UPDATE`,
+              [b.credit_id, cust.id],
+            )
+          ).rows[0];
+          if (!credit) throw conflict('Crédito indisponível para esta cliente');
+        }
         const a = (
           await c.query<{ id: string }>(
             `INSERT INTO appointment (clinic_id, customer_id, service_id, professional_id, starts_at, ends_at, status, channel,
-                                      price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes)
-             VALUES ($1,$2,$3,$4,$5,$6,'confirmed','reception',$7,0,$8,$9,true,$10) RETURNING id`,
-            [clinic.id, cust.id, service.id, b.professional_id, starts, ends, price, key, u.id, b.notes ?? null],
+                                      price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes, paid_with_credit_id)
+             VALUES ($1,$2,$3,$4,$5,$6,'confirmed','reception',$7,0,$8,$9,$10,$11,$12) RETURNING id`,
+            [clinic.id, cust.id, service.id, b.professional_id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null],
           )
         ).rows[0];
+        if (credit) await c.query(`UPDATE customer_credit SET used_at = now(), used_appointment_id = $2 WHERE id = $1`, [credit.id, a.id]);
         await c.query(`INSERT INTO appointment_slot (appointment_id, clinic_id, resource_type, resource_id, during) VALUES ($1,$2,'professional',$3,$4)`, [
           a.id,
           clinic.id,
@@ -353,23 +340,10 @@ export class StaffAgendaController {
     }
   }
 
-  private async rows(where: string, args: unknown[]) {
-    return this.db.query(
-      `SELECT a.id, a.starts_at, a.ends_at, a.status, a.channel, a.price_cents, a.payment_at_clinic, a.notes, a.hold_expires_at,
-              a.professional_id, pr.name AS professional_name, a.service_id, sv.name AS service_name,
-              cu.name AS customer_name, cu.phone_e164 AS customer_phone, cu.email AS customer_email,
-              st.name AS booked_by, a.created_at,
-              (SELECT p.status FROM payment p WHERE p.appointment_id = a.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status
-         FROM appointment a
-         JOIN professional pr ON pr.id = a.professional_id
-         JOIN service sv ON sv.id = a.service_id
-         JOIN customer cu ON cu.id = a.customer_id
-         LEFT JOIN staff_user st ON st.id = a.booked_by_staff_id
-        WHERE ${where} ORDER BY a.starts_at`,
-      args,
-    );
+  async rows(where: string, args: unknown[]) {
+    return appointmentRows(this.db, where, args);
   }
-  private async one(id: string) {
+  async one(id: string) {
     return (await this.rows('a.id = $1', [id]))[0];
   }
 
@@ -488,7 +462,8 @@ export class StaffUsersController {
 
 @Module({
   imports: [AvailabilityModule, BookingModule],
-  controllers: [StaffAuthController, StaffCatalogController, StaffAgendaController, StaffUsersController],
+  controllers: [StaffAuthController, StaffCatalogController, StaffAgendaController, StaffUsersController, StaffRetentionController],
+  exports: [],
   providers: [StaffGuard],
 })
 export class StaffModule {}

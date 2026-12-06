@@ -59,7 +59,7 @@ async function signUp(name: string, phone: string): Promise<{ token: string; lea
 
 const auth = (token: string, key?: string) => ({ authorization: `Bearer ${token}`, ...(key ? { 'idempotency-key': key } : {}) });
 const hold = (token: string, starts: string, key: string, extra: object = {}) =>
-  call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: starts, ...extra }, auth(token, key));
+  call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: starts, cancel_policy_version: 1, ...extra }, auth(token, key));
 const freeStarts = async () =>
   (await call('GET', `/clinics/${CLINIC}/availability?service_id=${SERVICE}&from=${DAY}&to=${DAY}&professional_id=${ANA}`)).body.slots.map(
     (s: any) => s.starts_at.slice(11, 16),
@@ -170,13 +170,43 @@ describe('F1 — reserva', () => {
     expect(lead.rows[0].stage).toBe('converted');
   });
 
-  it('cancelar devolve o valor inteiro e libera o horário', async () => {
+  it('reserva paga: a cliente não cancela pelo site, é encaminhada ao WhatsApp', async () => {
     const r = await call('POST', `/appointments/${apptId}/cancel`, { reason: 'imprevisto' }, auth(mari.token, 'cancel-0001'));
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'cancel_via_whatsapp', whatsapp_e164: '+5511919626530' });
+    expect(await freeStarts()).not.toContain('10:00');
+  });
+
+  it('a equipe cancela pelo painel: devolve o valor inteiro e libera o horário', async () => {
+    const { hashPassword } = require('../dist/staff/staff-auth');
+    const org = (await sql(DB_URL, 'SELECT organization_id FROM clinic WHERE id = $1', [CLINIC])).rows[0].organization_id;
+    await sql(DB_URL, `INSERT INTO staff_user (organization_id, name, email, role, password_hash) VALUES ($1, 'Recepção', 'recepcao@booking.test', 'recepcao', $2)`, [
+      org,
+      await hashPassword('recepcao-123456'),
+    ]);
+    const token = (await call('POST', '/staff/login', { email: 'recepcao@booking.test', password: 'recepcao-123456' })).body.access_token;
+    const r = await call('POST', `/staff/appointments/${apptId}/status`, { status: 'canceled', reason: 'cliente pediu no WhatsApp' }, { authorization: `Bearer ${token}` });
     expect(r.status).toBe(200);
     expect(r.body.appointment.status).toBe('canceled');
-    expect(r.body.refund).toMatchObject({ amount_cents: 150000, status: 'approved', reason: 'customer_cancel' });
+    expect(r.body.refund).toMatchObject({ amount_cents: 150000, status: 'approved', reason: 'clinic_cancel' });
     expect(await freeStarts()).toContain('10:00');
-    expect((await call('POST', `/appointments/${apptId}/cancel`, {}, auth(mari.token, 'cancel-0002'))).status).toBe(409);
+  });
+
+  it('reserva sem a política de cancelamento aceita, ou com versão antiga, é recusada', async () => {
+    const sem = await call('POST', '/appointments', { clinic_id: CLINIC, service_id: SERVICE, professional_id: ANA, starts_at: at('10:30') }, auth(bia.token, 'bia-sem-politica'));
+    expect(sem.status).toBe(400);
+    const velha = await hold(bia.token, at('10:30'), 'bia-politica-velha', { cancel_policy_version: 99 });
+    expect(velha.status).toBe(422);
+    expect(velha.body.code).toBe('cancel_policy_outdated');
+  });
+
+  it('desistir antes de pagar continua possível e libera o horário', async () => {
+    const r = await hold(bia.token, at('10:30'), 'bia-desiste-0001');
+    expect(r.status).toBe(201);
+    const c = await call('POST', `/appointments/${r.body.id}/cancel`, {}, auth(bia.token, 'bia-desiste-0002'));
+    expect(c.status).toBe(200);
+    expect(c.body.appointment.status).toBe('canceled');
+    expect(c.body.refund).toBeNull();
   });
 
   it('reserva não paga expira e libera o horário', async () => {

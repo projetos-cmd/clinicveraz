@@ -310,10 +310,12 @@ paths:
   /appointments/{appointmentId}/cancel:
     post:
       tags: [Reservas]
-      summary: Cancela e aplica a política de sinal da clínica
+      summary: Desistência da cliente antes de pagar
       description: |
-        MVP: sinal devolvido no cancelamento (`refund_on_cancel`). A janela
-        (`cancel_window_hours`) ainda é decisão em aberto.
+        A cliente só desiste de reserva provisória (`hold`), sem pagamento. Reserva paga
+        responde `409 cancel_via_whatsapp` com o WhatsApp da clínica: remarcação e
+        cancelamento são feitos pela equipe, que tenta manter a venda
+        (painel: `POST /staff/appointments/{id}/status`).
       operationId: cancelAppointment
       security: [{ customerToken: [] }, { staffToken: [] }]
       parameters:
@@ -755,6 +757,8 @@ components:
             - payer_email_required
             - payment_method_unavailable
             - payment_gateway_error
+            - cancel_via_whatsapp
+            - cancel_policy_outdated
         detail: { type: string }
 
     SlotTakenProblem:
@@ -783,6 +787,17 @@ components:
             refund_on_cancel: { type: boolean, example: true }
             cancel_window_hours:
               type: ['integer', 'null']
+        contact:
+          type: object
+          properties:
+            whatsapp_e164: { type: ['string', 'null'], example: '+5511919626530' }
+        cancel_policy:
+          type: object
+          description: Texto exibido e aceito antes de reservar. A versão aceita vai na reserva.
+          properties:
+            version: { type: integer, example: 1 }
+            text: { type: ['string', 'null'] }
+            channel: { type: string, enum: [whatsapp] }
 
     Service:
       type: object
@@ -836,8 +851,11 @@ components:
 
     AppointmentInput:
       type: object
-      required: [clinic_id, service_id, professional_id, starts_at]
+      required: [clinic_id, service_id, professional_id, starts_at, cancel_policy_version]
       properties:
+        cancel_policy_version:
+          type: integer
+          description: Versão da política de cancelamento aceita pela cliente. Diferente da vigente → 422 cancel_policy_outdated.
         clinic_id: { type: string, format: uuid }
         service_id: { type: string, format: uuid }
         professional_id: { type: string, format: uuid }

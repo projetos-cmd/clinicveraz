@@ -1,0 +1,61 @@
+import { HttpStatus } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { z } from 'zod';
+import { AvailabilityRepository, ClinicRow } from '../availability/availability.repository';
+import { ProblemException, badRequest, notFound } from '../common/problem';
+import { Db } from '../db/db.module';
+import { StaffUser } from './staff-auth';
+
+export const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'UUID inválido');
+export const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'data no formato AAAA-MM-DD');
+export const ROLE = z.enum(['admin', 'gerente', 'vendedor', 'recepcao']);
+export const PHONE = z.string().regex(/^\+[1-9][0-9]{7,14}$/, 'telefone no formato +5511999990000');
+
+export function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+  const r = schema.safeParse(body ?? {});
+  if (!r.success) throw badRequest(r.error.issues.map((i) => `${i.path.join('.') || 'corpo'}: ${i.message}`).join('; '));
+  return r.data;
+}
+export const conflict = (detail: string) => new ProblemException(HttpStatus.CONFLICT, 'conflict', detail);
+
+export async function audit(c: PoolClient | Db, staff: StaffUser, action: string, entity: string, id: string, before: unknown, after: unknown) {
+  const sql = `INSERT INTO audit_log (actor_type, actor_id, action, entity_type, entity_id, before, after) VALUES ('user', $1, $2, $3, $4, $5, $6)`;
+  const args = [staff.id, action, entity, id, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null];
+  if (c instanceof Db) await c.query(sql, args);
+  else await c.query(sql, args);
+}
+
+/** Clínica da organização da pessoa (a primeira, se não vier na URL). */
+export async function clinicFor(db: Db, repo: AvailabilityRepository, staff: StaffUser, clinicId?: string): Promise<ClinicRow> {
+  const id =
+    clinicId ??
+    (await db.query<{ id: string }>(`SELECT id FROM clinic WHERE organization_id = $1 ORDER BY created_at LIMIT 1`, [staff.organization_id]))[0]?.id;
+  const ok = id && (await db.query(`SELECT 1 FROM clinic WHERE id = $1 AND organization_id = $2`, [id, staff.organization_id]))[0];
+  if (!ok) throw notFound('Clínica não encontrada');
+  return (await repo.clinic(id))!;
+}
+
+
+/** Linha de reserva como o painel mostra (agenda, gaveta, respostas das ações). */
+export function appointmentRows(db: Db, where: string, args: unknown[]) {
+  return db.query(
+      `SELECT a.id, a.starts_at, a.ends_at, a.status, a.channel, a.price_cents, a.payment_at_clinic, a.notes, a.hold_expires_at,
+              a.professional_id, pr.name AS professional_name, a.service_id, sv.name AS service_name,
+              cu.name AS customer_name, cu.phone_e164 AS customer_phone, cu.email AS customer_email,
+              st.name AS booked_by, a.created_at,
+              (SELECT p.status FROM payment p WHERE p.appointment_id = a.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
+              (SELECT p.amount_cents FROM payment p WHERE p.appointment_id = a.id AND p.status = 'approved' ORDER BY p.created_at DESC LIMIT 1) AS paid_cents,
+              (SELECT cc.amount_cents FROM customer_credit cc WHERE cc.id = a.paid_with_credit_id) AS credit_used_cents,
+              (SELECT cc.amount_cents FROM customer_credit cc WHERE cc.origin_appointment_id = a.id) AS credit_issued_cents,
+              (SELECT json_build_object('outcome', ac.outcome, 'reason', ac.reason, 'at', ac.created_at, 'by', su.name)
+                 FROM appointment_contact ac JOIN staff_user su ON su.id = ac.staff_id
+                WHERE ac.appointment_id = a.id ORDER BY ac.created_at DESC LIMIT 1) AS last_contact
+         FROM appointment a
+         JOIN professional pr ON pr.id = a.professional_id
+         JOIN service sv ON sv.id = a.service_id
+         JOIN customer cu ON cu.id = a.customer_id
+         LEFT JOIN staff_user st ON st.id = a.booked_by_staff_id
+        WHERE ${where} ORDER BY a.starts_at`,
+    args,
+  );
+}

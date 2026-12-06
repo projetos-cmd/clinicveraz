@@ -33,8 +33,17 @@ export class AvailabilityService {
     return c;
   }
 
-  async slots(clinic: ClinicRow, service: ServiceRow, from: string, to: string, professionalId?: string, now = new Date(), minLeadMin?: number): Promise<AvailableSlot[]> {
-    const data = await this.repo.load(clinic, service, from, to, professionalId);
+  async slots(
+    clinic: ClinicRow,
+    service: ServiceRow,
+    from: string,
+    to: string,
+    professionalId?: string,
+    now = new Date(),
+    minLeadMin?: number,
+    ignoreAppointmentId?: string,
+  ): Promise<AvailableSlot[]> {
+    const data = await this.repo.load(clinic, service, from, to, professionalId, ignoreAppointmentId);
     return computeAvailability({
       now,
       timezone: clinic.timezone,
@@ -68,6 +77,8 @@ export class ClinicController {
         refund_on_cancel: c.refund_on_cancel,
         cancel_window_hours: c.cancel_window_hours,
       },
+      contact: { whatsapp_e164: c.whatsapp_e164 },
+      cancel_policy: { version: c.cancel_policy_version, text: c.cancel_policy_text, channel: 'whatsapp' },
     };
   }
 

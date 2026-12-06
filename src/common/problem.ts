@@ -17,7 +17,10 @@ export type ProblemCode =
   | 'payment_method_unavailable'
   | 'payment_gateway_error'
   | 'forbidden'
-  | 'conflict';
+  | 'conflict'
+  | 'cancel_via_whatsapp'
+  | 'cancel_policy_outdated'
+  | 'nothing_paid';
 
 export class ProblemException extends HttpException {
   constructor(

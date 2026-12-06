@@ -29,6 +29,11 @@ const ymd = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(d);
 const soDigitos = (t) => t.replace(/\D/g, '');
 const telE164 = (t) => { const d = soDigitos(t); return d.length === 11 ? '+55' + d : d.length === 13 && d.startsWith('55') ? '+' + d : null; };
 const mascaraTel = (t) => { const d = soDigitos(t).slice(0, 11); if (d.length <= 2) return d; if (d.length <= 7) return `(${d.slice(0, 2)}) ${d.slice(2)}`; return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`; };
+const waLink = (texto) => { const n = (s.clinica?.contact?.whatsapp_e164 || '').replace(/\D/g, ''); return n ? `https://wa.me/${n}?text=${encodeURIComponent(texto)}` : null; };
+const telClinica = () => { const d = (s.clinica?.contact?.whatsapp_e164 || '').replace(/^\+55/, ''); return d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}` : ''; };
+const msgReserva = (r) => `Olá! Preciso falar sobre minha reserva na VERAZ: ${s.servico?.name || 'procedimento'}, ${dataLonga(r.starts_at)} às ${hora(r.starts_at)} (código ${r.id.slice(0, 8)}).`;
+const politicaHtml = () => s.clinica?.cancel_policy?.text ? `<div class="politica"><div class="rotulo">Cancelamento e remarcação</div><p>${esc(s.clinica.cancel_policy.text)}</p></div>` : '';
+const botaoWa = (texto, rotulo, classe = 'btn sec') => { const l = waLink(texto); return l ? `<a class="${classe}" href="${l}" target="_blank" rel="noopener">${rotulo}</a>` : ''; };
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random());
 
 async function api(path, { method = 'GET', body, headers = {} } = {}) {
@@ -68,7 +73,8 @@ const telas = {
       ${lista}
       ${erroHtml()}
       <div class="cartao"><h2 style="font-size:17px;margin-bottom:10px">Como funciona</h2>
-        <ol class="passos"><li>Escolha o horário que cabe na sua agenda.</li><li>Confirme seu WhatsApp com um código.</li><li>Pague no Pix e a vaga é sua. Cancelou? O valor volta.</li></ol></div>
+        <ol class="passos"><li>Escolha o horário que cabe na sua agenda.</li><li>Confirme seu WhatsApp com um código.</li><li>Pague no Pix e a vaga é sua. Precisa remarcar? Nossa equipe resolve pelo WhatsApp.</li></ol></div>
+      ${s.clinica?.contact?.whatsapp_e164 ? `<div class="cartao contato"><div><div style="font-weight:600">Dúvidas antes de agendar?</div><div class="sub">Fale com a nossa equipe no WhatsApp ${esc(telClinica())}</div></div>${botaoWa('Olá! Quero saber mais sobre os procedimentos da VERAZ.', 'Chamar')}</div>` : ''}
       <div class="marca-rodape"><img src="/brand/veraz-nome.svg" alt="VERAZ"></div>
     </main>`;
   },
@@ -101,6 +107,8 @@ const telas = {
         <label class="campo">WhatsApp<input type="tel" name="phone" inputmode="numeric" autocomplete="tel-national" placeholder="(11) 98765-4321" required value="${esc(d.phone)}"><small>Enviamos um código de 6 dígitos para confirmar.</small></label>
         <label class="campo">E-mail<input type="email" name="email" autocomplete="email" inputmode="email" required value="${esc(d.email)}"><small>O Mercado Pago pede e-mail para emitir o Pix.</small></label>
         <label class="check"><input type="checkbox" name="service" required ${d.ok ? 'checked' : ''}><span>Concordo com o uso dos meus dados para agendar e realizar o atendimento.</span></label>
+        ${politicaHtml()}
+        <label class="check"><input type="checkbox" name="politica" required ${d.politica ? 'checked' : ''}><span>Li e concordo com a política de cancelamento e remarcação.</span></label>
         <label class="check"><input type="checkbox" name="mkt" ${d.mkt ? 'checked' : ''}><span>Quero receber novidades e lembretes de retorno pelo WhatsApp e e-mail. <small style="color:var(--suave)">Opcional, você sai quando quiser.</small></span></label>
         ${erroHtml()}
         <button class="btn" type="submit" ${s.ocupado ? 'disabled' : ''}>${s.ocupado ? 'Enviando…' : 'Receber código'}</button>
@@ -136,8 +144,9 @@ const telas = {
         ${simulado ? '<button class="btn sec" data-acao="simular">Simular pagamento (teste)</button>' : ''}
       </div>
       ${erroHtml()}
-      <div class="aviso">Abra o app do seu banco, escolha Pix copia e cola ou ler QR Code. A confirmação aparece aqui sozinha.</div>
-      <button class="btn link" data-acao="cancelar">Cancelar reserva</button>
+      <div class="aviso">Abra o app do seu banco, escolha Pix copia e cola ou ler QR Code. A confirmação aparece aqui sozinha. Se o pagamento não for feito no prazo, o horário é liberado automaticamente.</div>
+      <button class="btn link" data-acao="trocar">Escolher outro horário</button>
+      <div class="sub" style="text-align:center">Remarcação e cancelamento depois do pagamento só pelo WhatsApp ${esc(telClinica())}, com a nossa equipe.</div>
     </main>`;
   },
 
@@ -151,7 +160,12 @@ const telas = {
         <div><span>Pago</span><span>${brl(r.payment?.amount_cents || r.price_cents)}</span></div>
       </div>
       ${r.anamnesis_pending ? '<div class="aviso">Antes do atendimento, vamos pedir uma ficha rápida de saúde pelo WhatsApp.</div>' : ''}
-      <div class="aviso">Precisa desmarcar? Fale com a gente pelo WhatsApp. O cancelamento devolve o valor pelo mesmo Pix.</div>
+      <div class="cartao" style="display:grid;gap:10px">
+        <div style="font-weight:600">Precisa remarcar ou cancelar?</div>
+        <div class="sub">Fale com a nossa equipe pelo WhatsApp ${esc(telClinica())}. O site não cancela reservas.</div>
+        ${botaoWa(msgReserva(r), 'Falar no WhatsApp', 'btn')}
+      </div>
+      ${politicaHtml()}
       <button class="btn sec" data-acao="nova">Fazer outro agendamento</button>
     </main>`;
   },
@@ -191,13 +205,14 @@ async function carregarHorarios() {
 
 async function enviarDados(form) {
   const f = new FormData(form);
-  const d = { name: f.get('name').trim(), phone: f.get('phone'), email: f.get('email').trim(), mkt: !!f.get('mkt'), ok: !!f.get('service') };
-  s.dados = d; store.set('dados', { ...d, ok: false });
+  const d = { name: f.get('name').trim(), phone: f.get('phone'), email: f.get('email').trim(), mkt: !!f.get('mkt'), ok: !!f.get('service'), politica: !!f.get('politica') };
+  s.dados = d; store.set('dados', { ...d, ok: false, politica: false });
   const e164 = telE164(d.phone);
   if (d.name.length < 2) return falha('Informe seu nome.');
   if (!e164) return falha('Informe o WhatsApp com DDD, 11 dígitos.');
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) return falha('Informe um e-mail válido.');
   if (!d.ok) return falha('Para agendar, precisamos do seu consentimento de uso dos dados.');
+  if (!d.politica) return falha('Leia e aceite a política de cancelamento e remarcação.');
   s.ocupado = true; s.erro = null; render();
   try {
     const lead = await api(`/clinics/${CLINIC}/leads`, { method: 'POST', body: {
@@ -222,12 +237,13 @@ async function enviarCodigo(form) {
     s.token = await api('/otp/verify', { method: 'POST', body: { phone_e164: telE164(s.dados.phone), code } });
     store.set('token', s.token);
     s.reserva = await api('/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
-      clinic_id: CLINIC, service_id: s.servico.id, professional_id: s.slot.professional_id, starts_at: s.slot.starts_at, lead_id: s.leadId, payment_method: 'pix',
+      clinic_id: CLINIC, service_id: s.servico.id, professional_id: s.slot.professional_id, starts_at: s.slot.starts_at, lead_id: s.leadId, payment_method: 'pix', cancel_policy_version: s.clinica.cancel_policy.version,
     } });
     store.set('reserva', s.reserva); store.set('servico', s.servico);
     s.ocupado = false; ir('pagamento');
   } catch (e) {
     s.ocupado = false;
+    if (e.code === 'cancel_policy_outdated') { s.clinica = await api(`/clinics/${CLINIC}`); s.dados.politica = false; s.erro = e.message; return ir('dados'); }
     if (e.code === 'slot_taken') { s.erro = 'Esse horário acabou de ser reservado por outra pessoa. Escolha outro.'; await carregarHorarios(); s.erro = 'Esse horário acabou de ser reservado por outra pessoa. Escolha outro.'; return render(); }
     falha(e.message);
   }
@@ -263,10 +279,10 @@ app.addEventListener('click', async (ev) => {
     case 'reenviar': try { await pedirCodigo(telE164(s.dados.phone)); s.erro = null; render(); } catch (e) { falha(e.message); } return;
     case 'copiar': try { await navigator.clipboard.writeText(s.reserva.payment.pix.qr_code); b.textContent = 'Código copiado'; } catch { b.textContent = 'Selecione e copie o código acima'; } return;
     case 'simular': try { await api(`/dev/payments/${s.reserva.payment.id}/simulate`, { method: 'POST', body: { status: 'approved' } }); await atualizarReserva(); } catch (e) { falha(e.message); } return;
-    case 'cancelar':
-      if (!confirm('Cancelar a reserva e liberar o horário?')) return;
-      try { const r = await api(`/appointments/${s.reserva.id}/cancel`, { method: 'POST', headers: { 'idempotency-key': uuid() }, body: { reason: 'cliente desistiu no site' } });
-        s.reserva = r.appointment; store.del('reserva'); ir('cancelado'); } catch (e) { falha(e.message); } return;
+    case 'trocar':
+      if (!confirm('Liberar este horário e escolher outro? O Pix gerado deixa de valer.')) return;
+      try { await api(`/appointments/${s.reserva.id}/cancel`, { method: 'POST', headers: { 'idempotency-key': uuid() }, body: { reason: 'cliente trocou de horário antes de pagar' } });
+        store.del('reserva'); s.reserva = null; return carregarHorarios(); } catch (e) { falha(e.message); } return;
     case 'nova': store.del('reserva'); s.reserva = null; s.slot = null; return ir('inicio');
   }
 });
@@ -285,4 +301,5 @@ if (s.reserva && s.token && ['hold', 'confirmed'].includes(s.reserva.status)) {
   s.servico = store.get('servico');
   s.tela = s.reserva.status === 'confirmed' ? 'confirmado' : 'pagamento';
   render(); atualizarReserva();
+  api(`/clinics/${CLINIC}`).then((c) => { s.clinica = c; render(); }).catch(() => {});
 } else { render(); carregarInicio(); }
