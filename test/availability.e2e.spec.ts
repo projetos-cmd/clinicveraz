@@ -57,7 +57,7 @@ describe('API v1 — catálogo e disponibilidade', () => {
   it('GET /clinics/:id devolve política com pagamento integral (100%)', async () => {
     const r = await get(`/clinics/${CLINIC}`);
     expect(r.status).toBe(200);
-    expect(r.body.policy).toMatchObject({ deposit_pct: 100, hold_ttl_minutes: 15, refund_on_cancel: true, cancel_window_hours: null });
+    expect(r.body.policy).toMatchObject({ deposit_pct: 100, hold_ttl_minutes: 30, refund_on_cancel: true, cancel_window_hours: null });
   });
 
   it('GET /services calcula o sinal', async () => {

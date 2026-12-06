@@ -6,6 +6,7 @@ API="${API_URL:?defina API_URL}/v1"
 CLINIC=22222222-2222-2222-2222-222222222222
 SERVICE=55555555-5555-5555-5555-555555555555
 PHONE="+55119$(shuf -i 10000000-99999999 -n 1)"
+EMAIL="smoke.$(date +%s)@example.com"
 J='content-type: application/json'
 step() { echo "== $*"; }
 fail() { echo "::error::$*"; exit 1; }
@@ -17,7 +18,7 @@ SLOT=$(curl -sf "$API/clinics/$CLINIC/availability?service_id=$SERVICE&from=$FRO
 echo "$SLOT"
 
 step "Cadastro com consentimento"
-LEAD=$(curl -sf -H "$J" -d "{\"name\":\"Teste Fumaça\",\"phone_e164\":\"$PHONE\",\"consents\":[\"service\"],\"terms_version\":\"smoke\"}" \
+LEAD=$(curl -sf -H "$J" -d "{\"name\":\"Teste Fumaça\",\"phone_e164\":\"$PHONE\",\"email\":\"$EMAIL\",\"consents\":[\"service\"],\"terms_version\":\"smoke\"}" \
   "$API/clinics/$CLINIC/leads" | jq -r .id)
 
 step "Código de verificação (modo demonstração)"
@@ -34,13 +35,26 @@ echo "$APPT" | jq -c '{status, payment: .payment.status, amount: .payment.amount
 [ "$(echo "$APPT" | jq -r .status)" = "hold" ] || fail "reserva não ficou em hold"
 ID=$(echo "$APPT" | jq -r .id); PAY=$(echo "$APPT" | jq -r .payment.id)
 
-step "Pagamento simulado aprovado"
-ST=$(curl -sf -H "$J" -d '{"status":"approved"}' "$API/dev/payments/$PAY/simulate" | jq -r .status)
-[ "$ST" = "confirmed" ] || fail "reserva não confirmou ($ST)"
+QR=$(echo "$APPT" | jq -r .payment.pix.qr_code)
+if [[ "$QR" == PIX-SIMULADO* ]]; then
+  step "Gateway simulado: pagamento aprovado"
+  ST=$(curl -sf -H "$J" -d '{"status":"approved"}' "$API/dev/payments/$PAY/simulate" | jq -r .status)
+  [ "$ST" = "confirmed" ] || fail "reserva não confirmou ($ST)"
 
-step "Cancelamento com estorno"
-R=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel")
-echo "$R" | jq -c '{status: .appointment.status, refund: .refund.status}'
-[ "$(echo "$R" | jq -r .refund.status)" = "approved" ] || fail "estorno não aprovado"
+  step "Cancelamento com estorno"
+  R=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel")
+  echo "$R" | jq -c '{status: .appointment.status, refund: .refund.status}'
+  [ "$(echo "$R" | jq -r .refund.status)" = "approved" ] || fail "estorno não aprovado"
+  echo "F1 ok (gateway simulado): reservar, pagar, confirmar, cancelar e estornar"
+else
+  step "Mercado Pago (teste): Pix real gerado"
+  [[ "$QR" == 000201* ]] || fail "QR Code Pix fora do padrão EMV: ${QR:0:20}"
+  [ -n "$(echo "$APPT" | jq -r '.payment.pix.qr_code_base64 // empty')" ] || fail "sem imagem do QR"
+  echo "QR Pix: ${QR:0:30}..."
 
-echo "F1 ok: reservar, pagar, confirmar, cancelar e estornar no staging"
+  step "Cancelamento antes de pagar (order cancelada no Mercado Pago)"
+  R=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel")
+  echo "$R" | jq -c '{status: .appointment.status, payment: .appointment.payment.status}'
+  [ "$(echo "$R" | jq -r .appointment.status)" = "canceled" ] || fail "não cancelou"
+  echo "F1 ok (Mercado Pago teste): reservar, gerar Pix real, cancelar"
+fi

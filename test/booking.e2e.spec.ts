@@ -130,8 +130,8 @@ describe('F1 — reserva', () => {
     expect(r.body.payment).toMatchObject({ kind: 'full', method: 'pix', amount_cents: 150000, status: 'pending' });
     expect(r.body.payment.pix.qr_code).toContain('PIX-SIMULADO');
     const ttl = Date.parse(r.body.hold_expires_at) - Date.now();
-    expect(ttl).toBeGreaterThan(14 * 60_000);
-    expect(ttl).toBeLessThanOrEqual(15 * 60_000 + 5_000);
+    expect(ttl).toBeGreaterThan(29 * 60_000);
+    expect(ttl).toBeLessThanOrEqual(30 * 60_000 + 5_000);
     apptId = r.body.id;
     paymentId = r.body.payment.id;
 

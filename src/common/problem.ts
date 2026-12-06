@@ -12,7 +12,10 @@ export type ProblemCode =
   | 'anamnesis_required'
   | 'outside_cancel_window'
   | 'otp_invalid'
-  | 'rate_limited';
+  | 'rate_limited'
+  | 'payer_email_required'
+  | 'payment_method_unavailable'
+  | 'payment_gateway_error';
 
 export class ProblemException extends HttpException {
   constructor(

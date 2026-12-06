@@ -77,7 +77,7 @@ export class BookingService {
             amount_cents: p.amount_cents,
             status: p.status,
             expires_at: p.expires_at ? p.expires_at.toISOString() : undefined,
-            pix: p.method === 'pix' ? { qr_code: p.pix_qr_code ?? '', qr_code_base64: '' } : undefined,
+            pix: p.method === 'pix' ? { qr_code: p.pix_qr_code ?? '', qr_code_base64: p.pix_qr_base64 ?? '' } : undefined,
             checkout_url: p.checkout_url ?? undefined,
           }
         : null,
@@ -120,6 +120,10 @@ export class BookingService {
         .map((s) => ({ starts_at: s.startsAt, ends_at: s.endsAt, professional_id: s.professionalId, professional_name: s.professionalName }));
     if (!match) throw slotTaken('Horário indisponível', suggest());
 
+    if (!this.payments.serverSideMethods.includes(input.payment_method)) {
+      throw new ProblemException(HttpStatus.UNPROCESSABLE_ENTITY, 'payment_method_unavailable', 'Forma de pagamento indisponível no momento; use Pix');
+    }
+
     const price = service.price_cents;
     const amount = depositCents(price, clinic.deposit_pct);
     const ends = new Date(starts.getTime() + service.duration_min * 60_000);
@@ -134,6 +138,9 @@ export class BookingService {
       return await this.db.tx(async (c) => {
         const customer = (await c.query(`SELECT name, phone_e164, email FROM customer WHERE id = $1`, [customerId])).rows[0];
         if (!customer) throw notFound('Cliente não encontrado');
+        if (this.payments.requiresPayerEmail && !customer.email) {
+          throw new ProblemException(HttpStatus.UNPROCESSABLE_ENTITY, 'payer_email_required', 'Informe um e-mail para pagar pelo Mercado Pago');
+        }
 
         const a = (
           await c.query<{ id: string; hold_expires_at: Date }>(
@@ -166,7 +173,7 @@ export class BookingService {
           )
         ).rows[0];
 
-        const charge = await this.payments.createCharge({
+        const charge = await this.createChargeOr502({
           amountCents: amount,
           method: input.payment_method,
           expiresAt: a.hold_expires_at,
@@ -175,12 +182,10 @@ export class BookingService {
           payer: { name: customer.name, phoneE164: customer.phone_e164, email: customer.email },
           externalReference: p.id,
         });
-        await c.query(`UPDATE payment SET provider_ref = $2, pix_qr_code = $3, checkout_url = $4, updated_at = now() WHERE id = $1`, [
-          p.id,
-          charge.providerRef,
-          charge.pixQrCode ?? null,
-          charge.checkoutUrl ?? null,
-        ]);
+        await c.query(
+          `UPDATE payment SET provider_ref = $2, pix_qr_code = $3, pix_qr_base64 = $4, checkout_url = $5, updated_at = now() WHERE id = $1`,
+          [p.id, charge.providerRef, charge.pixQrCode ?? null, charge.pixQrBase64 || null, charge.checkoutUrl ?? null],
+        );
 
         if (input.lead_id) {
           await c.query(`UPDATE lead SET stage = 'hold_created', updated_at = now() WHERE id = $1 AND customer_id = $2`, [input.lead_id, customerId]);
@@ -192,6 +197,39 @@ export class BookingService {
       if (e?.code === '23P01') throw slotTaken('Esse horário acabou de ser reservado', suggest().filter((s) => s.starts_at !== match.startsAt));
       throw e;
     }
+  }
+
+  private async createChargeOr502(input: Parameters<PaymentProvider['createCharge']>[0]) {
+    try {
+      return await this.payments.createCharge(input);
+    } catch (e) {
+      this.log.error(`Falha ao criar cobrança: ${(e as Error).message}`);
+      throw new ProblemException(HttpStatus.BAD_GATEWAY, 'payment_gateway_error', 'Não foi possível gerar a cobrança agora. Tente de novo em instantes.');
+    }
+  }
+
+  /** Consulta no gateway as cobranças pendentes (substitui/complementa o webhook). */
+  async pollPending(limit = 50): Promise<number> {
+    if (this.payments.name === 'fake') return 0;
+    const rows = await this.db.query<{ provider_ref: string }>(
+      `SELECT provider_ref FROM payment
+        WHERE status = 'pending' AND provider = $1 AND provider_ref IS NOT NULL AND created_at > now() - interval '2 days'
+        ORDER BY created_at LIMIT $2`,
+      [this.payments.name, limit],
+    );
+    let changed = 0;
+    for (const r of rows) {
+      try {
+        const st = await this.payments.getStatus(r.provider_ref);
+        if (st === 'approved' || st === 'rejected') {
+          await this.applyPaymentStatus(r.provider_ref, st);
+          changed++;
+        }
+      } catch (e) {
+        this.log.warn(`Consulta de ${r.provider_ref} falhou: ${(e as Error).message}`);
+      }
+    }
+    return changed;
   }
 
   // -------------------------------------------------- aviso de pagamento
@@ -305,6 +343,7 @@ export class BookingService {
       const p = (await c.query(`SELECT * FROM payment WHERE appointment_id = $1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [a.id])).rows[0];
       if (p?.status === 'pending') {
         await c.query(`UPDATE payment SET status = 'expired', updated_at = now() WHERE id = $1`, [p.id]);
+        if (p.provider_ref) await this.payments.cancelCharge(p.provider_ref);
       } else if (p?.status === 'approved' && clinic.refund_on_cancel) {
         refund = await this.refundInTx(c, p, by.staff ? 'clinic_cancel' : 'customer_cancel');
       }

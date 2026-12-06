@@ -6,7 +6,7 @@ INSERT INTO organization (id, name) VALUES
   ('11111111-1111-1111-1111-111111111111', 'Grupo (dev)');
 
 INSERT INTO clinic (id, organization_id, name, deposit_pct, hold_ttl_minutes, external_system) VALUES
-  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Piloto (dev)', 100, 15, 'clinicorp');
+  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Piloto (dev)', 100, 30, 'clinicorp');
 
 INSERT INTO professional (id, organization_id, name, council, council_number, council_uf) VALUES
   ('33333333-3333-3333-3333-333333333331', '11111111-1111-1111-1111-111111111111', 'Dra. Ana (dev)', 'CRM', '000000', 'SP'),

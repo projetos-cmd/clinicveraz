@@ -20,9 +20,18 @@ Parameters:
   VpcCidr:
     Type: String
     Default: 10.20.0.0/16
+  PaymentProvider:
+    Type: String
+    AllowedValues: [fake, mercadopago]
+    Default: fake
+  MpAccessTokenSecretArn:
+    Type: String
+    Default: ""
+    Description: ARN do segredo com o Access Token do Mercado Pago (vazio = gateway simulado).
 
 Conditions:
   IsProd: !Equals [!Ref Env, production]
+  HasMp: !Not [!Equals [!Ref MpAccessTokenSecretArn, ""]]
 
 Resources:
   # ---------------------------------------------------------------- Rede
@@ -174,6 +183,7 @@ Resources:
                 Resource:
                   - !GetAtt Database.MasterUserSecret.SecretArn
                   - !Ref AppSecret
+                  - !If [HasMp, !Ref MpAccessTokenSecretArn, !Ref AWS::NoValue]
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -213,11 +223,17 @@ Resources:
             # Staging: dados de demonstracao e codigo OTP visivel (sem WhatsApp ainda).
             - { Name: SEED_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
+            - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"
             - Name: TOKEN_SECRET
               ValueFrom: !Ref AppSecret
+            - !If
+              - HasMp
+              - Name: MP_ACCESS_TOKEN
+                ValueFrom: !Ref MpAccessTokenSecretArn
+              - !Ref AWS::NoValue
           LogConfiguration:
             LogDriver: awslogs
             Options:

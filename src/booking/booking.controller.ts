@@ -115,6 +115,10 @@ export class HoldExpirer implements OnModuleInit, OnModuleDestroy {
         .expireHolds()
         .then((n) => n && this.log.log(`${n} reserva(s) expirada(s)`))
         .catch((e) => this.log.error(e));
+      this.booking
+        .pollPending()
+        .then((n) => n && this.log.log(`${n} pagamento(s) atualizado(s) pela consulta ao gateway`))
+        .catch((e) => this.log.error(e));
     }, 30_000);
   }
 
