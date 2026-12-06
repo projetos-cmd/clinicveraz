@@ -11,6 +11,14 @@ Parameters:
   GitHubRepo:
     Type: String
     Default: clinicveraz
+  GitHubOrgId:
+    Type: String
+    Default: "289819787"
+    Description: ID numérico fixo da organização no GitHub (aparece no token OIDC no formato novo).
+  GitHubRepoId:
+    Type: String
+    Default: "1485868580"
+    Description: ID numérico fixo do repositório no GitHub.
   CreateOIDCProvider:
     Type: String
     AllowedValues: ["true", "false"]
@@ -57,6 +65,11 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
                 token.actions.githubusercontent.com:sub:
+                  # Formato novo do GitHub (com IDs fixos, imune a renomear org/repo)
+                  - !Sub repo:${GitHubOrg}@${GitHubOrgId}/${GitHubRepo}@${GitHubRepoId}:ref:refs/heads/main
+                  - !Sub repo:${GitHubOrg}@${GitHubOrgId}/${GitHubRepo}@${GitHubRepoId}:environment:staging
+                  - !Sub repo:${GitHubOrg}@${GitHubOrgId}/${GitHubRepo}@${GitHubRepoId}:environment:production
+                  # Formato antigo
                   - !Sub repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/main
                   - !Sub repo:${GitHubOrg}/${GitHubRepo}:environment:staging
                   - !Sub repo:${GitHubOrg}/${GitHubRepo}:environment:production
