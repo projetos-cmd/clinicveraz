@@ -1,0 +1,28 @@
+name: AWS access check
+# Prova que o GitHub assume o papel de publicação via OIDC (sem chave).
+# Roda a cada push na main e sob demanda (Actions > AWS access check > Run workflow).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  whoami:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Variável configurada
+        run: |
+          if [ -z "${{ vars.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "::error::Variável AWS_DEPLOY_ROLE_ARN não encontrada em Settings > Secrets and variables > Actions > Variables"
+            exit 1
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: Quem sou eu na AWS
+        run: aws sts get-caller-identity --query Arn --output text
