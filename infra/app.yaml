@@ -13,6 +13,10 @@ Parameters:
   DbInstanceClass:
     Type: String
     Default: db.t4g.micro
+  DbEngineVersion:
+    Type: String
+    Default: "16.10"
+    Description: Versao do Postgres. A publicacao descobre a padrao 16.x da regiao e passa aqui.
   VpcCidr:
     Type: String
     Default: 10.20.0.0/16
@@ -110,7 +114,7 @@ Resources:
     Properties:
       DBInstanceIdentifier: !Sub "clinicveraz-${Env}"
       Engine: postgres
-      EngineVersion: "16.10"
+      EngineVersion: !Ref DbEngineVersion
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: "20"
       StorageType: gp3
