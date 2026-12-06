@@ -164,7 +164,7 @@ describe('Painel da equipe', () => {
     expect(ag.status).toBe(200);
     expect(ag.body.clinic).toMatchObject({ name: 'VERAZ Penha', block_minutes: 15, unit_capacity_per_block: 2 });
     expect(ag.body.hours.length).toBe(18);
-    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico 1 ml', checked_in_at: null });
+    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico · 1 ml', checked_in_at: null });
 
     expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, luciana)).status).toBe(403);
     const ci = await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, recepcao);

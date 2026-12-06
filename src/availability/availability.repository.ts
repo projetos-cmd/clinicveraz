@@ -37,6 +37,11 @@ export interface ServiceRow {
   requires_anamnesis: boolean;
   requires_evaluation: boolean;
   capacity_per_block: number;
+  unit_label: string;
+  min_qty: number;
+  max_qty: number;
+  short_benefit: string | null;
+  objectives: string[];
 }
 
 /** Status que ocupam vaga no bloco (reserva provisória só enquanto não expira). */
@@ -45,7 +50,8 @@ export const OCCUPYING = `(a.status IN ('confirmed', 'in_service', 'completed', 
 const CLINIC_COLS = `id, organization_id, name, slug, address, timezone, deposit_pct, hold_ttl_minutes, refund_on_cancel, cancel_window_hours,
   whatsapp_e164, cancel_policy_text, cancel_policy_version, block_minutes, unit_capacity_per_block, min_lead_minutes,
   booking_horizon_days, rt_name, rt_registry, active`;
-const SERVICE_COLS = `id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation, capacity_per_block`;
+const SERVICE_COLS = `id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation, capacity_per_block,
+  unit_label, min_qty, max_qty, short_benefit, objectives`;
 
 @Injectable()
 export class AvailabilityRepository {
@@ -95,21 +101,27 @@ export class AvailabilityRepository {
     return rows.map((r) => ({ start: r.lo.getTime(), end: r.hi.getTime() }));
   }
 
-  /** Reservas que ocupam cada bloco, na unidade inteira e só do procedimento. */
-  async taken(clinicId: string, serviceId: string, lo: Date, hi: Date, ignoreAppointmentId?: string, c?: PoolClient) {
-    const sql = `SELECT a.starts_at, count(*)::int AS unit, count(*) FILTER (WHERE a.service_id = $2)::int AS service
+  /** Reservas que ocupam cada bloco: na unidade (visitas) e por procedimento (itens ativos). */
+  async taken(clinicId: string, serviceIds: string[], lo: Date, hi: Date, ignoreAppointmentId?: string, c?: PoolClient) {
+    const sql = `SELECT a.starts_at, count(DISTINCT a.id)::int AS unit,
+                        array_agg(i.service_id) FILTER (WHERE i.service_id = ANY($2::uuid[])) AS svc_list
                    FROM appointment a
+                   LEFT JOIN appointment_item i ON i.appointment_id = a.id AND i.removed_at IS NULL
                   WHERE a.clinic_id = $1 AND a.starts_at >= $3 AND a.starts_at < $4 AND ${OCCUPYING}
                     AND ($5::uuid IS NULL OR a.id <> $5)
                   GROUP BY a.starts_at`;
-    const args = [clinicId, serviceId, lo, hi, ignoreAppointmentId ?? null];
-    const rows: Array<{ starts_at: Date; unit: number; service: number }> = c ? (await c.query(sql, args)).rows : await this.db.query(sql, args);
+    const args = [clinicId, serviceIds, lo, hi, ignoreAppointmentId ?? null];
+    const rows: Array<{ starts_at: Date; unit: number; svc_list: string[] | null }> = c ? (await c.query(sql, args)).rows : await this.db.query(sql, args);
     const unit = new Map<number, number>();
-    const service = new Map<number, number>();
+    const byService = new Map<string, Map<number, number>>(serviceIds.map((id) => [id, new Map()]));
     for (const r of rows) {
-      unit.set(r.starts_at.getTime(), r.unit);
-      service.set(r.starts_at.getTime(), r.service);
+      const k = r.starts_at.getTime();
+      unit.set(k, r.unit);
+      for (const sid of r.svc_list ?? []) {
+        const m = byService.get(sid)!;
+        m.set(k, (m.get(k) ?? 0) + 1);
+      }
     }
-    return { unit, service };
+    return { unit, byService };
   }
 }

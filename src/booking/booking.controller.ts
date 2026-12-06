@@ -28,7 +28,12 @@ import { BookingService } from './booking.service';
 const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const AppointmentInput = z.object({
   clinic_id: UUID,
-  service_id: UUID,
+  /** Compatibilidade: um procedimento, quantidade mínima. */
+  service_id: UUID.optional(),
+  /** Sacola: procedimentos e quantidades (ex.: 2 ml). */
+  items: z.array(z.object({ service_id: UUID, quantity: z.number().int().min(1).max(20) })).min(1).max(10).optional(),
+  /** Presente: dados de quem vai ser atendida, se não for quem paga. */
+  beneficiary: z.object({ name: z.string().trim().min(2).max(120), phone_e164: z.string().regex(/^\+[1-9][0-9]{7,14}$/) }).optional(),
   starts_at: z.string().min(10),
   lead_id: UUID.optional(),
   payment_method: z.enum(['pix', 'credit_card']).default('pix'),

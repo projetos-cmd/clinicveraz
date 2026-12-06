@@ -124,8 +124,12 @@ paths:
         - $ref: '#/components/parameters/SessionId'
         - name: service_id
           in: query
-          required: true
+          required: false
           schema: { type: string, format: uuid }
+        - name: service_ids
+          in: query
+          description: Sacola. Ids separados por vírgula; o bloco precisa ter vaga em todos.
+          schema: { type: string }
         - name: from
           in: query
           required: true
@@ -851,6 +855,11 @@ components:
         deposit_cents: { type: integer, example: 30000 }
         requires_anamnesis: { type: boolean }
         requires_evaluation: { type: boolean }
+        unit_price_cents: { type: integer, description: Preço por unidade de medida nesta unidade, example: 20000 }
+        unit_label: { type: string, enum: [ml] }
+        min_qty: { type: integer, example: 1 }
+        max_qty: { type: integer, example: 3 }
+        short_benefit: { type: ['string', 'null'], example: Volume e contorno com aspecto natural }
 
     Slot:
       type: object
@@ -891,8 +900,27 @@ components:
 
     AppointmentInput:
       type: object
-      required: [clinic_id, service_id, starts_at, cancel_policy_version]
+      required: [clinic_id, starts_at, cancel_policy_version]
+      description: Informe `items` (sacola) ou `service_id` (um procedimento, quantidade mínima).
       properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 10
+          description: Procedimentos da visita. Total = preço por unidade × quantidade, somado. Uma vaga da unidade + uma de cada procedimento no bloco.
+          items:
+            type: object
+            required: [service_id, quantity]
+            properties:
+              service_id: { type: string, format: uuid }
+              quantity: { type: integer, minimum: 1, example: 2 }
+        beneficiary:
+          type: object
+          description: Presente. Quem vai ser atendida, quando não é quem paga.
+          required: [name, phone_e164]
+          properties:
+            name: { type: string }
+            phone_e164: { type: string, example: '+5511987654321' }
         cancel_policy_version:
           type: integer
           description: Versão da política de cancelamento aceita pela cliente. Diferente da vigente → 422 cancel_policy_outdated.

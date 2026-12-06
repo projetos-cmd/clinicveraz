@@ -20,9 +20,8 @@ const base = (o: Partial<BlocksInput> = {}): BlocksInput => ({
   minLeadMinutes: 60,
   horizonDays: 30,
   unitCapacity: 2,
-  serviceCapacity: 3,
   unitTaken: new Map(),
-  serviceTaken: new Map(),
+  services: [{ capacity: 3, taken: new Map() }],
   ...o,
 });
 const hm = (iso: string) => iso.slice(11, 16);
@@ -63,10 +62,16 @@ describe('blocos de chegada', () => {
     const k1 = ms('2026-12-08T10:00');
     const k2 = ms('2026-12-08T10:15');
     const f = freeBlocks(
-      base({ unitCapacity: 3, unitTaken: new Map([[k1, 3], [k2, 2]]), serviceTaken: new Map([[k2, 3]]) }),
+      base({ unitCapacity: 3, unitTaken: new Map([[k1, 3], [k2, 2]]), services: [{ capacity: 3, taken: new Map([[k2, 3]]) }] }),
     ).map((x) => hm(x.startsAt));
     expect(f).not.toContain('10:00'); // unidade cheia
     expect(f).not.toContain('10:15'); // procedimento cheio
     expect(f[0]).toBe('10:30');
+  });
+
+  it('sacola: o bloco precisa ter vaga em todos os procedimentos', () => {
+    const k = ms('2026-12-08T10:00');
+    const f = freeBlocks(base({ services: [{ capacity: 3, taken: new Map() }, { capacity: 1, taken: new Map([[k, 1]]) }] })).map((x) => hm(x.startsAt));
+    expect(f[0]).toBe('10:15');
   });
 });

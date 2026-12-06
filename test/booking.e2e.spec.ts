@@ -267,3 +267,65 @@ describe('F1 — reserva', () => {
     expect(ev.rows.some((e: any) => /hialur/i.test(e.data))).toBe(false);
   });
 });
+
+describe('Sacola, quantidade e presente', () => {
+  const WED = nextDay(3);
+  const TOX = '55555555-5555-5555-5555-555555555556';
+  let dani: { token: string; leadId: string };
+  let eva: { token: string; leadId: string };
+  const book = (token: string, body: object, key: string) => call('POST', '/appointments', { clinic_id: CLINIC, cancel_policy_version: 1, ...body }, auth(token, key));
+  const freeFor = async (ids: string[]) =>
+    (await call('GET', `/clinics/${CLINIC}/availability?service_ids=${ids.join(',')}&from=${WED}&to=${WED}`)).body.slots.map((s: any) => hm(s.starts_at));
+
+  beforeAll(async () => {
+    await sql(
+      DB_URL,
+      `INSERT INTO service (id, clinic_id, name, category, duration_min, price_cents, bookable_online, requires_anamnesis, capacity_per_block, min_qty, max_qty, short_benefit)
+       VALUES ('${TOX}', '${CLINIC}', 'Toxina botulínica', 'rugas', 30, 20000, true, true, 1, 1, 1, 'Suaviza linhas de expressão')`,
+    );
+    dani = await signUp('Daniela Reis', '+5511934567890');
+    eva = await signUp('Eva Lima', '+5511945678901');
+  });
+
+  it('o catálogo mostra preço por ml, mínimo, máximo e a frase curta', async () => {
+    const r = await call('GET', `/clinics/${CLINIC}/services`);
+    expect(r.body.data.find((s: any) => s.id === SERVICE)).toMatchObject({ name: 'Ácido hialurônico', unit_price_cents: 150000, unit_label: 'ml', min_qty: 1, max_qty: 3 });
+    expect(r.body.data.find((s: any) => s.id === TOX)).toMatchObject({ short_benefit: 'Suaviza linhas de expressão', max_qty: 1 });
+  });
+
+  it('dois procedimentos numa visita: preço = preço do ml × quantidade, um Pix só, uma vaga da unidade', async () => {
+    const r = await book(dani.token, { starts_at: atDay(WED, '10:00'), items: [{ service_id: SERVICE, quantity: 3 }, { service_id: TOX, quantity: 1 }] }, 'dani-sacola-1');
+    expect(r.status).toBe(201);
+    expect(r.body.price_cents).toBe(150000 * 3 + 20000);
+    expect(r.body.payment.amount_cents).toBe(470000);
+    expect(r.body.items).toHaveLength(2);
+    expect(r.body.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'Ácido hialurônico', quantity: 3, unit_label: 'ml', unit_price_cents: 150000, total_cents: 450000 }),
+        expect.objectContaining({ name: 'Toxina botulínica', quantity: 1, total_cents: 20000 }),
+      ]),
+    );
+    // ocupou 1 das 2 vagas da unidade e a única vaga da toxina naquele bloco
+    expect(await freeFor([SERVICE])).toContain('10:00');
+    expect(await freeFor([TOX])).not.toContain('10:00');
+    expect(await freeFor([SERVICE, TOX])).not.toContain('10:00');
+  });
+
+  it('quantidade fora do mínimo/máximo e procedimento repetido são recusados', async () => {
+    expect((await book(eva.token, { starts_at: atDay(WED, '10:15'), items: [{ service_id: SERVICE, quantity: 4 }] }, 'eva-q4')).status).toBe(400);
+    expect((await book(eva.token, { starts_at: atDay(WED, '10:15'), items: [{ service_id: SERVICE, quantity: 1 }, { service_id: SERVICE, quantity: 1 }] }, 'eva-dup')).status).toBe(400);
+  });
+
+  it('presente: quem vai ser atendida fica registrada; a reserva é de quem pagou', async () => {
+    const r = await book(eva.token, { starts_at: atDay(WED, '10:15'), items: [{ service_id: SERVICE, quantity: 2 }], beneficiary: { name: 'Lia Lima', phone_e164: '+5511956789012' } }, 'eva-presente');
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ price_cents: 300000, beneficiary: { name: 'Lia Lima', phone_e164: '+5511956789012' } });
+    expect((await call('GET', `/appointments/${r.body.id}`, undefined, auth(eva.token))).body.beneficiary.name).toBe('Lia Lima');
+  });
+
+  it('compatível: service_id sozinho usa a quantidade mínima', async () => {
+    const r = await book(eva.token, { starts_at: atDay(WED, '10:30'), service_id: SERVICE }, 'eva-compat');
+    expect(r.status).toBe(201);
+    expect(r.body.items[0]).toMatchObject({ quantity: 1, total_cents: 150000 });
+  });
+});

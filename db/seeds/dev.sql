@@ -34,7 +34,8 @@ INSERT INTO resource (id, clinic_id, type, name) VALUES
 INSERT INTO service (id, clinic_id, name, category, duration_min, buffer_after_min, price_cents,
                      requires_anamnesis, return_cycle_days, bookable_online) VALUES
   ('55555555-5555-5555-5555-555555555555', '22222222-2222-2222-2222-222222222222',
-   'Ácido hialurônico 1 ml', 'injetavel', 45, 15, 150000, true, 270, true);
+   'Ácido hialurônico', 'injetavel', 45, 15, 150000, true, 270, true);
+UPDATE service SET max_qty = 3, short_benefit = 'Volume e contorno com aspecto natural' WHERE id = '55555555-5555-5555-5555-555555555555';
 
 INSERT INTO service_resource_requirement VALUES ('55555555-5555-5555-5555-555555555555', 'room', 1);
 INSERT INTO service_professional VALUES
