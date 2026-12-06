@@ -28,6 +28,10 @@ Parameters:
     Type: String
     Default: ""
     Description: ARN do segredo com o Access Token do Mercado Pago (vazio = gateway simulado).
+  AdminEmail:
+    Type: String
+    Default: projetos@stageag.com
+    Description: E-mail do primeiro administrador do painel da equipe.
 
 Conditions:
   IsProd: !Equals [!Ref Env, production]
@@ -149,6 +153,15 @@ Resources:
         PasswordLength: 64
         ExcludePunctuation: true
 
+  AdminSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "clinicveraz/${Env}/admin-password"
+      Description: Senha inicial do primeiro administrador do painel (troque no primeiro acesso).
+      GenerateSecretString:
+        PasswordLength: 16
+        ExcludePunctuation: true
+
   # ------------------------------------------------------------- ECS / API
   LogGroup:
     Type: AWS::Logs::LogGroup
@@ -183,6 +196,7 @@ Resources:
                 Resource:
                   - !GetAtt Database.MasterUserSecret.SecretArn
                   - !Ref AppSecret
+                  - !Ref AdminSecret
                   - !If [HasMp, !Ref MpAccessTokenSecretArn, !Ref AWS::NoValue]
 
   TaskRole:
@@ -224,11 +238,14 @@ Resources:
             - { Name: SEED_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
+            - { Name: ADMIN_EMAIL, Value: !Ref AdminEmail }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"
             - Name: TOKEN_SECRET
               ValueFrom: !Ref AppSecret
+            - Name: ADMIN_INITIAL_PASSWORD
+              ValueFrom: !Ref AdminSecret
             - !If
               - HasMp
               - Name: MP_ACCESS_TOKEN

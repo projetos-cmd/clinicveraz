@@ -33,7 +33,7 @@ export class AvailabilityService {
     return c;
   }
 
-  async slots(clinic: ClinicRow, service: ServiceRow, from: string, to: string, professionalId?: string, now = new Date()): Promise<AvailableSlot[]> {
+  async slots(clinic: ClinicRow, service: ServiceRow, from: string, to: string, professionalId?: string, now = new Date(), minLeadMin?: number): Promise<AvailableSlot[]> {
     const data = await this.repo.load(clinic, service, from, to, professionalId);
     return computeAvailability({
       now,
@@ -43,7 +43,7 @@ export class AvailabilityService {
       service: data.rules,
       professionals: data.professionals,
       resources: data.resources,
-      minLeadMin: Number(process.env.MIN_LEAD_MINUTES ?? 120),
+      minLeadMin: minLeadMin ?? Number(process.env.MIN_LEAD_MINUTES ?? 120),
     });
   }
 }

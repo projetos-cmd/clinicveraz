@@ -49,15 +49,25 @@ export class AvailabilityRepository {
   async onlineServices(clinicId: string): Promise<ServiceRow[]> {
     return this.db.query<ServiceRow>(
       `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
-         FROM service WHERE clinic_id = $1 AND bookable_online ORDER BY name`,
+         FROM service WHERE clinic_id = $1 AND bookable_online AND archived_at IS NULL ORDER BY name`,
       [clinicId],
     );
+  }
+
+  /** Para a equipe: vale também procedimento que não aparece no site. */
+  async serviceForStaff(clinicId: string, serviceId: string): Promise<ServiceRow | null> {
+    const rows = await this.db.query<ServiceRow>(
+      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
+         FROM service WHERE clinic_id = $1 AND id = $2 AND archived_at IS NULL`,
+      [clinicId, serviceId],
+    );
+    return rows[0] ?? null;
   }
 
   async service(clinicId: string, serviceId: string): Promise<ServiceRow | null> {
     const rows = await this.db.query<ServiceRow>(
       `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
-         FROM service WHERE clinic_id = $1 AND id = $2 AND bookable_online`,
+         FROM service WHERE clinic_id = $1 AND id = $2 AND bookable_online AND archived_at IS NULL`,
       [clinicId, serviceId],
     );
     return rows[0] ?? null;
