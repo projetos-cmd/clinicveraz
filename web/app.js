@@ -1,0 +1,288 @@
+// VERAZ · site de agendamento (F2, primeira versão). Sem framework: telas simples, rápidas no celular.
+const API = '/v1';
+const params = new URLSearchParams(location.search);
+const CLINIC = params.get('c') || '22222222-2222-2222-2222-222222222222';
+const TZ = 'America/Sao_Paulo';
+const app = document.getElementById('app');
+
+const store = {
+  get(k) { try { return JSON.parse(sessionStorage.getItem('veraz:' + k)); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem('veraz:' + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { sessionStorage.removeItem('veraz:' + k); } catch {} },
+};
+
+const s = {
+  tela: 'inicio', clinica: null, servicos: [], servico: null, slots: [], dia: null, slot: null,
+  dados: store.get('dados') || { name: '', phone: '', email: '', mkt: true },
+  token: store.get('token'), leadId: store.get('lead'), demo: null, erro: null, ocupado: false,
+  reserva: store.get('reserva'),
+};
+
+// ---------- utilidades
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const brl = (c) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const fmt = (iso, o) => new Intl.DateTimeFormat('pt-BR', { timeZone: TZ, ...o }).format(new Date(iso));
+const hora = (iso) => fmt(iso, { hour: '2-digit', minute: '2-digit' });
+const diaKey = (iso) => fmt(iso, { year: 'numeric', month: '2-digit', day: '2-digit' });
+const dataLonga = (iso) => fmt(iso, { weekday: 'long', day: 'numeric', month: 'long' });
+const ymd = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(d);
+const soDigitos = (t) => t.replace(/\D/g, '');
+const telE164 = (t) => { const d = soDigitos(t); return d.length === 11 ? '+55' + d : d.length === 13 && d.startsWith('55') ? '+' + d : null; };
+const mascaraTel = (t) => { const d = soDigitos(t).slice(0, 11); if (d.length <= 2) return d; if (d.length <= 7) return `(${d.slice(0, 2)}) ${d.slice(2)}`; return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`; };
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random());
+
+async function api(path, { method = 'GET', body, headers = {} } = {}) {
+  const res = await fetch(API + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(s.token ? { authorization: 'Bearer ' + s.token.access_token } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.detail || 'Algo deu errado. Tente de novo.'); e.status = res.status; e.code = data.code; e.data = data; throw e; }
+  return data;
+}
+
+const LOGO_NEG = '<img class="logo" src="/brand/veraz-horizontal-negativo.svg" alt="VERAZ">';
+const VOLTAR = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
+
+function topo(passo, titulo, voltarPara) {
+  return `<header class="topo">
+    ${voltarPara ? `<button class="voltar" data-ir="${voltarPara}" aria-label="Voltar">${VOLTAR}</button>` : '<span style="width:12px"></span>'}
+    <div><div class="passo">Passo ${passo} de 4</div><div class="tit">${titulo}</div></div>
+  </header><div class="barra" aria-hidden="true"><div style="width:${passo * 25}%"></div></div>`;
+}
+const erroHtml = () => (s.erro ? `<p class="erro" role="alert">${esc(s.erro)}</p>` : '');
+const servicoResumo = () => s.servico ? `<div class="cartao"><div style="font-weight:600">${esc(s.servico.name)}</div><div class="sub">${s.servico.duration_min} min · ${brl(s.servico.price_cents)}</div></div>` : '';
+
+// ---------- telas
+const telas = {
+  inicio() {
+    const lista = s.servicos.length
+      ? s.servicos.map((v) => `<button class="servico" data-servico="${v.id}">
+          <div><div class="nome">${esc(v.name)}</div><div class="det">${v.duration_min} min${v.requires_anamnesis ? ' · com ficha de saúde' : ''}</div></div>
+          <div class="preco">${brl(v.price_cents)}</div></button>`).join('')
+      : '<p class="vazio">Carregando procedimentos…</p>';
+    return `<section class="capa">${LOGO_NEG}<h1>Realce o que é seu.</h1><p>Preço na vitrine, critério na mão.</p></section>
+    <main>
+      <div><div class="rotulo">Procedimentos</div></div>
+      ${lista}
+      ${erroHtml()}
+      <div class="cartao"><h2 style="font-size:17px;margin-bottom:10px">Como funciona</h2>
+        <ol class="passos"><li>Escolha o horário que cabe na sua agenda.</li><li>Confirme seu WhatsApp com um código.</li><li>Pague no Pix e a vaga é sua. Cancelou? O valor volta.</li></ol></div>
+      <div class="marca-rodape"><img src="/brand/veraz-nome.svg" alt="VERAZ"></div>
+    </main>`;
+  },
+
+  horario() {
+    const dias = [...new Set(s.slots.map((x) => diaKey(x.starts_at)))];
+    if (!s.dia && dias.length) s.dia = dias[0];
+    const doDia = s.slots.filter((x) => diaKey(x.starts_at) === s.dia);
+    const chips = dias.map((k) => { const ex = s.slots.find((x) => diaKey(x.starts_at) === k).starts_at;
+      return `<button class="dia" data-dia="${k}" aria-pressed="${k === s.dia}"><div class="sem">${fmt(ex, { weekday: 'short' }).replace('.', '')}</div><div class="num">${fmt(ex, { day: 'numeric' })}</div><div class="sem">${fmt(ex, { month: 'short' }).replace('.', '')}</div></button>`; }).join('');
+    const horas = doDia.map((x, i) => `<button class="slot" data-slot="${s.slots.indexOf(x)}" aria-pressed="${s.slot === x}"><div class="h">${hora(x.starts_at)}</div><div class="p">${esc(x.professional_name.replace(/ \(dev\)$/, ''))}</div></button>`).join('');
+    const ttl = s.clinica?.policy?.hold_ttl_minutes ?? 30;
+    return `${topo(1, 'Escolha o horário', 'inicio')}
+    <main>${servicoResumo()}
+      ${s.slots.length ? `<div><h2>Horários disponíveis</h2><p class="sub">${s.dia ? esc(dataLonga(s.slots.find((x) => diaKey(x.starts_at) === s.dia).starts_at)) : ''}</p></div>
+        <div class="dias" role="group" aria-label="Datas">${chips}</div><div class="horas">${horas}</div>`
+      : `<p class="vazio">${s.ocupado ? 'Buscando horários…' : 'Sem horários livres nos próximos 14 dias.'}</p>`}
+      ${erroHtml()}
+    </main>
+    <footer class="rodape"><div class="nota">Ao continuar, seguramos o horário por ${ttl} minutos.</div>
+      <button class="btn" data-acao="continuar-horario" ${s.slot ? '' : 'disabled'}>${s.slot ? `Continuar · ${hora(s.slot.starts_at)}` : 'Escolha um horário'}</button></footer>`;
+  },
+
+  dados() {
+    const d = s.dados;
+    return `${topo(2, 'Seus dados', 'horario')}
+    <main><div><h2>Quem vem?</h2><p class="sub">Usamos para confirmar a reserva e enviar o recibo.</p></div>
+      <form id="f-dados" novalidate>
+        <label class="campo">Nome completo<input type="text" name="name" autocomplete="name" required value="${esc(d.name)}"></label>
+        <label class="campo">WhatsApp<input type="tel" name="phone" inputmode="numeric" autocomplete="tel-national" placeholder="(11) 98765-4321" required value="${esc(d.phone)}"><small>Enviamos um código de 6 dígitos para confirmar.</small></label>
+        <label class="campo">E-mail<input type="email" name="email" autocomplete="email" inputmode="email" required value="${esc(d.email)}"><small>O Mercado Pago pede e-mail para emitir o Pix.</small></label>
+        <label class="check"><input type="checkbox" name="service" required ${d.ok ? 'checked' : ''}><span>Concordo com o uso dos meus dados para agendar e realizar o atendimento.</span></label>
+        <label class="check"><input type="checkbox" name="mkt" ${d.mkt ? 'checked' : ''}><span>Quero receber novidades e lembretes de retorno pelo WhatsApp e e-mail. <small style="color:var(--suave)">Opcional, você sai quando quiser.</small></span></label>
+        ${erroHtml()}
+        <button class="btn" type="submit" ${s.ocupado ? 'disabled' : ''}>${s.ocupado ? 'Enviando…' : 'Receber código'}</button>
+      </form></main>`;
+  },
+
+  codigo() {
+    return `${topo(3, 'Confirme o WhatsApp', 'dados')}
+    <main><div><h2>Digite o código</h2><p class="sub">Enviamos para ${esc(mascaraTel(s.dados.phone))}.</p></div>
+      ${s.demo ? `<div class="aviso">Ambiente de teste: o WhatsApp ainda não está ligado. Seu código é <strong>${esc(s.demo)}</strong>.</div>` : ''}
+      <form id="f-codigo" novalidate>
+        <label class="campo"><span class="sr">Código</span><input class="codigo" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
+        ${erroHtml()}
+        <button class="btn" type="submit" ${s.ocupado ? 'disabled' : ''}>${s.ocupado ? 'Reservando…' : 'Confirmar e reservar'}</button>
+        <button class="btn link" type="button" data-acao="reenviar">Reenviar código</button>
+      </form></main>`;
+  },
+
+  pagamento() {
+    const r = s.reserva; const p = r?.payment || {};
+    const qr = p.pix?.qr_code || ''; const img = p.pix?.qr_code_base64;
+    const simulado = qr.startsWith('PIX-SIMULADO');
+    return `${topo(4, 'Pagamento', null)}
+    <main><div class="pix">
+        <div class="rotulo">Pix · valor do procedimento</div>
+        <div class="valor">${brl(p.amount_cents || 0)}</div>
+        <div class="sub">${esc(dataLonga(r.starts_at))} · ${hora(r.starts_at)}</div>
+        ${img ? `<img alt="QR Code do Pix" src="data:image/png;base64,${img}">` : ''}
+        <div class="copia" aria-label="Pix copia e cola">${esc(qr)}</div>
+        <button class="btn" data-acao="copiar">Copiar código Pix</button>
+        <div class="espera">Aguardando o pagamento</div>
+        <div class="sub">Horário seguro por <span class="relogio" id="relogio">--:--</span></div>
+        ${simulado ? '<button class="btn sec" data-acao="simular">Simular pagamento (teste)</button>' : ''}
+      </div>
+      ${erroHtml()}
+      <div class="aviso">Abra o app do seu banco, escolha Pix copia e cola ou ler QR Code. A confirmação aparece aqui sozinha.</div>
+      <button class="btn link" data-acao="cancelar">Cancelar reserva</button>
+    </main>`;
+  },
+
+  confirmado() {
+    const r = s.reserva;
+    return `<section class="capa">${LOGO_NEG}<h1>Está marcado.</h1><p>Você, só que descansada.</p></section>
+    <main><div class="cartao resumo">
+        <div><span>Procedimento</span><span>${esc(s.servico?.name || 'Procedimento')}</span></div>
+        <div><span>Data</span><span>${esc(dataLonga(r.starts_at))}</span></div>
+        <div><span>Horário</span><span>${hora(r.starts_at)}</span></div>
+        <div><span>Pago</span><span>${brl(r.payment?.amount_cents || r.price_cents)}</span></div>
+      </div>
+      ${r.anamnesis_pending ? '<div class="aviso">Antes do atendimento, vamos pedir uma ficha rápida de saúde pelo WhatsApp.</div>' : ''}
+      <div class="aviso">Precisa desmarcar? Fale com a gente pelo WhatsApp. O cancelamento devolve o valor pelo mesmo Pix.</div>
+      <button class="btn sec" data-acao="nova">Fazer outro agendamento</button>
+    </main>`;
+  },
+
+  cancelado() {
+    return `<section class="capa">${LOGO_NEG}<h1>Reserva cancelada.</h1><p>${s.reserva?.status === 'expired' ? 'O tempo para pagar acabou e o horário foi liberado.' : 'O horário foi liberado.'}</p></section>
+    <main><button class="btn" data-acao="nova">Escolher outro horário</button></main>`;
+  },
+};
+
+// ---------- ciclo
+let timer = null, poll = null;
+function render() {
+  app.innerHTML = telas[s.tela]();
+  clearInterval(timer); clearInterval(poll);
+  if (s.tela === 'pagamento') iniciarPagamento();
+  const foco = app.querySelector('input:not([type=checkbox])');
+  if (foco && (s.tela === 'codigo')) foco.focus();
+}
+function ir(tela) { s.tela = tela; s.erro = null; render(); window.scrollTo(0, 0); }
+
+async function carregarInicio() {
+  try {
+    [s.clinica, { data: s.servicos }] = await Promise.all([api(`/clinics/${CLINIC}`), api(`/clinics/${CLINIC}/services`)]);
+  } catch (e) { s.erro = 'Não foi possível carregar os procedimentos. ' + e.message; }
+  render();
+}
+async function carregarHorarios() {
+  s.slots = []; s.dia = null; s.slot = null; s.ocupado = true; ir('horario');
+  const hoje = new Date();
+  try {
+    const r = await api(`/clinics/${CLINIC}/availability?service_id=${s.servico.id}&from=${ymd(hoje)}&to=${ymd(new Date(hoje.getTime() + 14 * 864e5))}`);
+    s.slots = r.slots;
+  } catch (e) { s.erro = e.message; }
+  s.ocupado = false; render();
+}
+
+async function enviarDados(form) {
+  const f = new FormData(form);
+  const d = { name: f.get('name').trim(), phone: f.get('phone'), email: f.get('email').trim(), mkt: !!f.get('mkt'), ok: !!f.get('service') };
+  s.dados = d; store.set('dados', { ...d, ok: false });
+  const e164 = telE164(d.phone);
+  if (d.name.length < 2) return falha('Informe seu nome.');
+  if (!e164) return falha('Informe o WhatsApp com DDD, 11 dígitos.');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) return falha('Informe um e-mail válido.');
+  if (!d.ok) return falha('Para agendar, precisamos do seu consentimento de uso dos dados.');
+  s.ocupado = true; s.erro = null; render();
+  try {
+    const lead = await api(`/clinics/${CLINIC}/leads`, { method: 'POST', body: {
+      name: d.name, phone_e164: e164, email: d.email, terms_version: 'site-v1',
+      consents: ['service', ...(d.mkt ? ['marketing_whatsapp', 'marketing_email'] : [])],
+      utm: Object.fromEntries([...params].filter(([k]) => k.startsWith('utm_'))),
+    } });
+    s.leadId = lead.id; store.set('lead', lead.id);
+    await pedirCodigo(e164);
+    s.ocupado = false; ir('codigo');
+  } catch (e) { s.ocupado = false; falha(e.message); }
+}
+async function pedirCodigo(e164) {
+  const r = await api('/otp', { method: 'POST', body: { phone_e164: e164 } });
+  s.demo = r.demo_code || null;
+}
+async function enviarCodigo(form) {
+  const code = soDigitos(new FormData(form).get('code'));
+  if (code.length !== 6) return falha('O código tem 6 dígitos.');
+  s.ocupado = true; s.erro = null; render();
+  try {
+    s.token = await api('/otp/verify', { method: 'POST', body: { phone_e164: telE164(s.dados.phone), code } });
+    store.set('token', s.token);
+    s.reserva = await api('/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
+      clinic_id: CLINIC, service_id: s.servico.id, professional_id: s.slot.professional_id, starts_at: s.slot.starts_at, lead_id: s.leadId, payment_method: 'pix',
+    } });
+    store.set('reserva', s.reserva); store.set('servico', s.servico);
+    s.ocupado = false; ir('pagamento');
+  } catch (e) {
+    s.ocupado = false;
+    if (e.code === 'slot_taken') { s.erro = 'Esse horário acabou de ser reservado por outra pessoa. Escolha outro.'; await carregarHorarios(); s.erro = 'Esse horário acabou de ser reservado por outra pessoa. Escolha outro.'; return render(); }
+    falha(e.message);
+  }
+}
+function falha(msg) { s.erro = msg; render(); return false; }
+
+function iniciarPagamento() {
+  const fim = new Date(s.reserva.hold_expires_at || Date.now()).getTime();
+  const tick = () => {
+    const ms = Math.max(0, fim - Date.now()); const el = document.getElementById('relogio');
+    if (el) el.textContent = `${String(Math.floor(ms / 60000)).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+  };
+  tick(); timer = setInterval(tick, 1000);
+  poll = setInterval(atualizarReserva, 4000);
+}
+async function atualizarReserva() {
+  try {
+    s.reserva = await api(`/appointments/${s.reserva.id}`); store.set('reserva', s.reserva);
+    if (s.reserva.status === 'confirmed') ir('confirmado');
+    else if (['expired', 'canceled'].includes(s.reserva.status)) ir('cancelado');
+  } catch (e) { if (e.status === 401) { clearInterval(poll); s.erro = 'Sua sessão expirou. Atualize a página.'; } }
+}
+
+// ---------- eventos
+app.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button'); if (!b || b.disabled) return;
+  if (b.dataset.ir) return ir(b.dataset.ir);
+  if (b.dataset.servico) { s.servico = s.servicos.find((x) => x.id === b.dataset.servico); return carregarHorarios(); }
+  if (b.dataset.dia) { s.dia = b.dataset.dia; s.slot = null; return render(); }
+  if (b.dataset.slot) { s.slot = s.slots[Number(b.dataset.slot)]; return render(); }
+  switch (b.dataset.acao) {
+    case 'continuar-horario': return ir('dados');
+    case 'reenviar': try { await pedirCodigo(telE164(s.dados.phone)); s.erro = null; render(); } catch (e) { falha(e.message); } return;
+    case 'copiar': try { await navigator.clipboard.writeText(s.reserva.payment.pix.qr_code); b.textContent = 'Código copiado'; } catch { b.textContent = 'Selecione e copie o código acima'; } return;
+    case 'simular': try { await api(`/dev/payments/${s.reserva.payment.id}/simulate`, { method: 'POST', body: { status: 'approved' } }); await atualizarReserva(); } catch (e) { falha(e.message); } return;
+    case 'cancelar':
+      if (!confirm('Cancelar a reserva e liberar o horário?')) return;
+      try { const r = await api(`/appointments/${s.reserva.id}/cancel`, { method: 'POST', headers: { 'idempotency-key': uuid() }, body: { reason: 'cliente desistiu no site' } });
+        s.reserva = r.appointment; store.del('reserva'); ir('cancelado'); } catch (e) { falha(e.message); } return;
+    case 'nova': store.del('reserva'); s.reserva = null; s.slot = null; return ir('inicio');
+  }
+});
+app.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (ev.target.id === 'f-dados') enviarDados(ev.target);
+  if (ev.target.id === 'f-codigo') enviarCodigo(ev.target);
+});
+app.addEventListener('input', (ev) => {
+  if (ev.target.name === 'phone') ev.target.value = mascaraTel(ev.target.value);
+  if (ev.target.name === 'code') { ev.target.value = soDigitos(ev.target.value).slice(0, 6); if (ev.target.value.length === 6) ev.target.form.requestSubmit(); }
+});
+
+// ---------- partida: retoma uma reserva em andamento (ex.: voltou do app do banco)
+if (s.reserva && s.token && ['hold', 'confirmed'].includes(s.reserva.status)) {
+  s.servico = store.get('servico');
+  s.tela = s.reserva.status === 'confirmed' ? 'confirmado' : 'pagamento';
+  render(); atualizarReserva();
+} else { render(); carregarInicio(); }

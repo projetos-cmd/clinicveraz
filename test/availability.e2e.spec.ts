@@ -137,3 +137,17 @@ describe('API v1 — catálogo e disponibilidade', () => {
     expect((await get('/health')).body).toEqual({ status: 'ok' });
   });
 });
+
+describe('Site da cliente', () => {
+  it('serve a página, o app e a marca no mesmo endereço da API', async () => {
+    const root = base.replace(/\/v1$/, '');
+    const home = await fetch(root + '/');
+    expect(home.status).toBe(200);
+    expect(await home.text()).toContain('/app.js');
+    expect((await fetch(root + '/app.js')).status).toBe(200);
+    const logo = await fetch(root + '/brand/veraz-horizontal.svg');
+    expect(logo.status).toBe(200);
+    expect(logo.headers.get('content-type')).toContain('svg');
+    expect((await fetch(root + '/v1/health')).status).toBe(200);
+  });
+});
