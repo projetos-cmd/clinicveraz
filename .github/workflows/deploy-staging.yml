@@ -76,12 +76,33 @@ jobs:
           echo "Postgres: $V"
           echo "DB_VERSION=$V" >> $GITHUB_ENV
 
+      - name: Credencial do Mercado Pago (cofre do GitHub -> Secrets Manager)
+        env:
+          MP_TOKEN: ${{ secrets.MP_ACCESS_TOKEN_TEST }}
+        run: |
+          if [ -z "$MP_TOKEN" ]; then
+            echo "Sem MP_ACCESS_TOKEN_TEST: staging segue com gateway simulado."
+            echo "PAYMENT_PROVIDER=fake" >> $GITHUB_ENV; echo "MP_SECRET_ARN=" >> $GITHUB_ENV; exit 0
+          fi
+          NAME="clinicveraz/${ENV_NAME}/mp-access-token"
+          if ARN=$(aws secretsmanager describe-secret --secret-id "$NAME" --query ARN --output text 2>/dev/null); then
+            CURRENT=$(aws secretsmanager get-secret-value --secret-id "$NAME" --query SecretString --output text)
+            [ "$CURRENT" = "$MP_TOKEN" ] || aws secretsmanager put-secret-value --secret-id "$NAME" --secret-string "$MP_TOKEN" >/dev/null
+          else
+            ARN=$(aws secretsmanager create-secret --name "$NAME" --description "Access Token de teste do Mercado Pago" \
+              --secret-string "$MP_TOKEN" --query ARN --output text)
+          fi
+          echo "PAYMENT_PROVIDER=mercadopago" >> $GITHUB_ENV
+          echo "MP_SECRET_ARN=$ARN" >> $GITHUB_ENV
+          echo "Mercado Pago (teste) ligado no staging."
+
       - name: Infraestrutura e API
         run: |
           aws cloudformation deploy \
             --stack-name clinicveraz-${ENV_NAME} \
             --template-file infra/app.yaml \
             --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} DbEngineVersion=${DB_VERSION} \
+              PaymentProvider=${PAYMENT_PROVIDER} MpAccessTokenSecretArn=${MP_SECRET_ARN} \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
           echo "API_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \

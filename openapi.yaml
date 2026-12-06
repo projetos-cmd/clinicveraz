@@ -752,6 +752,9 @@ components:
             - outside_cancel_window
             - otp_invalid
             - rate_limited
+            - payer_email_required
+            - payment_method_unavailable
+            - payment_gateway_error
         detail: { type: string }
 
     SlotTakenProblem:
@@ -776,7 +779,7 @@ components:
           required: [deposit_pct, hold_ttl_minutes, refund_on_cancel]
           properties:
             deposit_pct: { type: integer, example: 20 }
-            hold_ttl_minutes: { type: integer, example: 15 }
+            hold_ttl_minutes: { type: integer, example: 30, minimum: 30 }
             refund_on_cancel: { type: boolean, example: true }
             cancel_window_hours:
               type: ['integer', 'null']

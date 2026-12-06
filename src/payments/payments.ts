@@ -27,6 +27,12 @@ export interface PaymentProvider {
   createCharge(input: CreateChargeInput): Promise<Charge>;
   getStatus(providerRef: string): Promise<ChargeStatus>;
   refund(providerRef: string, amountCents: number): Promise<{ providerRef: string; status: 'approved' | 'pending' }>;
+  /** Cancela uma cobrança ainda não paga (melhor esforço). */
+  cancelCharge(providerRef: string): Promise<void>;
+  /** Exige e-mail do pagador? (Mercado Pago: sim) */
+  readonly requiresPayerEmail: boolean;
+  /** Métodos suportados pelo backend sem formulário seguro no front. */
+  readonly serverSideMethods: ReadonlyArray<'pix' | 'credit_card'>;
 }
 
 export const PAYMENTS = Symbol('PAYMENTS');
@@ -38,6 +44,8 @@ export const PAYMENTS = Symbol('PAYMENTS');
 @Injectable()
 export class FakePaymentProvider implements PaymentProvider {
   readonly name = 'fake';
+  readonly requiresPayerEmail = false;
+  readonly serverSideMethods = ['pix', 'credit_card'] as const;
   private static readonly charges = new Map<string, ChargeStatus>();
 
   async createCharge(input: CreateChargeInput): Promise<Charge> {
@@ -57,15 +65,30 @@ export class FakePaymentProvider implements PaymentProvider {
     return { providerRef: `fake_refund_${randomUUID()}`, status: 'approved' as const };
   }
 
+  async cancelCharge(providerRef: string) {
+    if (FakePaymentProvider.charges.get(providerRef) === 'pending') FakePaymentProvider.charges.set(providerRef, 'expired');
+  }
+
   /** Simula o pagador (aprovar/recusar). Só disponível fora de produção. */
   static simulate(providerRef: string, status: 'approved' | 'rejected') {
     FakePaymentProvider.charges.set(providerRef, status);
   }
 }
 
+export function paymentProviderFromEnv(): PaymentProvider {
+  if (process.env.PAYMENT_PROVIDER === 'mercadopago') {
+    const token = process.env.MP_ACCESS_TOKEN;
+    if (!token) throw new Error('PAYMENT_PROVIDER=mercadopago exige MP_ACCESS_TOKEN');
+    // require tardio: evita ciclo de import entre os dois arquivos
+    const { MercadoPagoProvider } = require('./mercadopago');
+    return new MercadoPagoProvider(token);
+  }
+  return new FakePaymentProvider();
+}
+
 @Global()
 @Module({
-  providers: [{ provide: PAYMENTS, useClass: FakePaymentProvider }],
+  providers: [{ provide: PAYMENTS, useFactory: paymentProviderFromEnv }],
   exports: [PAYMENTS],
 })
 export class PaymentsModule {}
