@@ -59,12 +59,29 @@ jobs:
           fi
           echo "IMAGE=$IMAGE" >> $GITHUB_ENV
 
+      - name: Limpar tentativa anterior que falhou na criação
+        run: |
+          STATUS=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
+            --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
+          echo "Status atual da pilha: $STATUS"
+          if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
+            aws cloudformation delete-stack --stack-name clinicveraz-${ENV_NAME}
+            aws cloudformation wait stack-delete-complete --stack-name clinicveraz-${ENV_NAME}
+          fi
+
+      - name: Versão do Postgres disponível na região
+        run: |
+          V=$(aws rds describe-db-engine-versions --engine postgres --engine-version 16 --default-only \
+            --query "DBEngineVersions[0].EngineVersion" --output text)
+          echo "Postgres: $V"
+          echo "DB_VERSION=$V" >> $GITHUB_ENV
+
       - name: Infraestrutura e API
         run: |
           aws cloudformation deploy \
             --stack-name clinicveraz-${ENV_NAME} \
             --template-file infra/app.yaml \
-            --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} \
+            --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} DbEngineVersion=${DB_VERSION} \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
           echo "API_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
