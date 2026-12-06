@@ -860,6 +860,14 @@ components:
         min_qty: { type: integer, example: 1 }
         max_qty: { type: integer, example: 3 }
         short_benefit: { type: ['string', 'null'], example: Volume e contorno com aspecto natural }
+        info:
+          type: object
+          description: Ficha do procedimento (igual em todas as unidades). Faixas médias, sem promessa de resultado.
+          properties:
+            session: { type: ['string', 'null'], description: Duração do procedimento, example: 30 a 45 min }
+            result: { type: ['string', 'null'], description: Duração do resultado, example: '9 a 12 meses, em média' }
+            recovery: { type: ['string', 'null'], description: Recuperação, example: Volta à rotina no mesmo dia }
+            comfort: { type: ['string', 'null'], description: Anestesia e desconforto, example: Anestésico tópico }
 
     Slot:
       type: object

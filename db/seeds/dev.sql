@@ -35,7 +35,8 @@ INSERT INTO service (id, clinic_id, name, category, duration_min, buffer_after_m
                      requires_anamnesis, return_cycle_days, bookable_online) VALUES
   ('55555555-5555-5555-5555-555555555555', '22222222-2222-2222-2222-222222222222',
    'Ácido hialurônico', 'injetavel', 45, 15, 150000, true, 270, true);
-UPDATE service SET max_qty = 3, short_benefit = 'Volume e contorno com aspecto natural' WHERE id = '55555555-5555-5555-5555-555555555555';
+UPDATE service SET max_qty = 3, short_benefit = 'Volume e contorno com aspecto natural',
+  info_session = '30 a 45 min', info_result = '9 a 12 meses, em média', info_recovery = 'Volta à rotina no mesmo dia', info_comfort = 'Anestésico tópico' WHERE id = '55555555-5555-5555-5555-555555555555';
 
 INSERT INTO service_resource_requirement VALUES ('55555555-5555-5555-5555-555555555555', 'room', 1);
 INSERT INTO service_professional VALUES

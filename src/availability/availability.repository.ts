@@ -42,6 +42,10 @@ export interface ServiceRow {
   max_qty: number;
   short_benefit: string | null;
   objectives: string[];
+  info_session: string | null;
+  info_result: string | null;
+  info_recovery: string | null;
+  info_comfort: string | null;
 }
 
 /** Status que ocupam vaga no bloco (reserva provisória só enquanto não expira). */
@@ -51,7 +55,7 @@ const CLINIC_COLS = `id, organization_id, name, slug, address, timezone, deposit
   whatsapp_e164, cancel_policy_text, cancel_policy_version, block_minutes, unit_capacity_per_block, min_lead_minutes,
   booking_horizon_days, rt_name, rt_registry, active`;
 const SERVICE_COLS = `id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation, capacity_per_block,
-  unit_label, min_qty, max_qty, short_benefit, objectives`;
+  unit_label, min_qty, max_qty, short_benefit, objectives, info_session, info_result, info_recovery, info_comfort`;
 
 @Injectable()
 export class AvailabilityRepository {

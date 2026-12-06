@@ -167,6 +167,7 @@ export class ClinicController {
         min_qty: s.min_qty,
         max_qty: s.max_qty,
         short_benefit: s.short_benefit,
+        info: { session: s.info_session, result: s.info_result, recovery: s.info_recovery, comfort: s.info_comfort },
         deposit_cents: depositCents(s.price_cents, c.deposit_pct),
         requires_anamnesis: s.requires_anamnesis,
         requires_evaluation: s.requires_evaluation,

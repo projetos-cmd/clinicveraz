@@ -343,7 +343,7 @@ function telaProcedimentos() {
     <tbody>${s.servicos.map(linha).join('') || '<tr><td colspan="5" class="vazio">Nenhum procedimento.</td></tr>'}</tbody></table>`;
 }
 function formServico(id) {
-  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, capacity_per_block: 3, unit_label: 'ml', min_qty: 1, max_qty: 1, short_benefit: '', objectives: [] } : s.servicos.find((v) => v.id === id);
+  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, capacity_per_block: 3, unit_label: 'ml', min_qty: 1, max_qty: 1, short_benefit: '', objectives: [], info_session: '', info_result: '', info_recovery: '', info_comfort: '' } : s.servicos.find((v) => v.id === id);
   if (!x) return '';
   return `<form id="f-servico" class="cartao" style="display:grid;gap:14px" novalidate>
     <h3>${id === 'novo' ? 'Novo procedimento' : 'Editar ' + esc(x.name)}</h3>
@@ -354,6 +354,11 @@ function formServico(id) {
       <label class="campo">Quantidade máxima (ml)<input type="number" name="max_qty" min="1" max="20" value="${x.max_qty ?? 1}" required></label>
       <label class="campo" style="grid-column:span 2">Frase curta no site <span class="sub">(até 90 caracteres, sem promessa de resultado)</span><input type="text" name="short_benefit" maxlength="90" value="${esc(x.short_benefit || '')}" placeholder="Ex.: volume e contorno com aspecto natural"></label>
       <label class="campo" style="grid-column:span 2">Objetivos <span class="sub">(separados por vírgula; ainda não aparecem no site)</span><input type="text" name="objectives" value="${esc((x.objectives || []).join(', '))}" placeholder="Ex.: lábios, contorno"></label>
+      <div style="grid-column:1/-1" class="sub"><b>Ficha no site</b> (aparece quando a cliente toca no procedimento; igual em todas as unidades; use faixas médias, sem promessa)</div>
+      <label class="campo" style="grid-column:span 2">Duração do procedimento<input type="text" name="info_session" maxlength="60" value="${esc(x.info_session || '')}" placeholder="Ex.: 30 a 45 min"></label>
+      <label class="campo" style="grid-column:span 2">Duração do resultado<input type="text" name="info_result" maxlength="60" value="${esc(x.info_result || '')}" placeholder="Ex.: 9 a 12 meses, em média"></label>
+      <label class="campo" style="grid-column:span 2">Recuperação<input type="text" name="info_recovery" maxlength="60" value="${esc(x.info_recovery || '')}" placeholder="Ex.: volta à rotina no mesmo dia"></label>
+      <label class="campo" style="grid-column:span 2">Anestesia e desconforto<input type="text" name="info_comfort" maxlength="60" value="${esc(x.info_comfort || '')}" placeholder="Ex.: anestésico tópico"></label>
       <label class="campo">Duração estimada (min)<input type="number" name="duration_min" min="5" max="600" step="5" value="${x.duration_min}" required></label>
       <label class="campo">Intervalo depois (min)<input type="number" name="buffer_after_min" min="0" max="120" step="5" value="${x.buffer_after_min}"></label>
       <label class="campo">Categoria<input type="text" name="category" value="${esc(x.category)}"></label>
@@ -612,6 +617,8 @@ document.addEventListener('submit', async (ev) => {
       const body = { name: d.name.trim(), category: (d.category || 'estetica').trim(), price_cents: price, duration_min: Number(d.duration_min), buffer_after_min: Number(d.buffer_after_min || 0),
         bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, capacity_per_block: Number(d.capacity_per_block || 3),
         unit_label: 'ml', min_qty: Number(d.min_qty || 1), max_qty: Number(d.max_qty || 1), short_benefit: (d.short_benefit || '').trim() || null,
+        info_session: (d.info_session || '').trim() || null, info_result: (d.info_result || '').trim() || null,
+        info_recovery: (d.info_recovery || '').trim() || null, info_comfort: (d.info_comfort || '').trim() || null,
         objectives: (d.objectives || '').split(',').map((o) => o.trim()).filter((o) => o.length >= 2) };
       if (body.max_qty < body.min_qty) throw new Error('A quantidade máxima precisa ser maior ou igual à mínima.');
       const novo = s.editServ === 'novo';

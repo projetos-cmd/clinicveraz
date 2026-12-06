@@ -115,7 +115,22 @@ const ServiceInput = z.object({
   max_qty: z.number().int().min(1).max(20).default(1),
   short_benefit: z.string().trim().max(90).nullable().optional(),
   objectives: z.array(z.string().trim().min(2).max(40)).max(10).default([]),
+  info_session: z.string().trim().max(60).nullable().optional(),
+  info_result: z.string().trim().max(60).nullable().optional(),
+  info_recovery: z.string().trim().max(60).nullable().optional(),
+  info_comfort: z.string().trim().max(60).nullable().optional(),
 }).refine((x) => x.max_qty >= x.min_qty, { message: 'quantidade máxima menor que a mínima', path: ['max_qty'] });
+
+const info = (b: z.infer<typeof ServiceInput>) => [b.info_session || null, b.info_result || null, b.info_recovery || null, b.info_comfort || null];
+
+/** A ficha é igual em todas as unidades: replica para o mesmo procedimento (mesmo nome) nas outras unidades. Preço e vagas continuam por unidade. */
+async function syncFicha(c: PoolClient, id: string, b: z.infer<typeof ServiceInput>) {
+  await c.query(
+    `UPDATE service SET info_session=$2, info_result=$3, info_recovery=$4, info_comfort=$5, updated_at=now()
+      WHERE id <> $1 AND archived_at IS NULL AND lower(name) = lower($6)`,
+    [id, ...info(b), b.name],
+  );
+}
 
 @Controller('staff')
 @UseGuards(StaffGuard)
@@ -130,6 +145,7 @@ export class StaffCatalogController {
     return this.db.query(
       `SELECT s.id, s.name, s.category, s.duration_min, s.buffer_before_min, s.buffer_after_min, s.price_cents,
               s.bookable_online, s.requires_anamnesis, s.capacity_per_block, s.unit_label, s.min_qty, s.max_qty, s.short_benefit, s.objectives,
+              s.info_session, s.info_result, s.info_recovery, s.info_comfort,
               EXISTS (SELECT 1 FROM service_resource_requirement r WHERE r.service_id = s.id AND r.resource_type = 'room') AS needs_room,
               COALESCE((SELECT array_agg(sp.professional_id ORDER BY sp.professional_id) FROM service_professional sp WHERE sp.service_id = s.id), '{}') AS professional_ids,
               s.updated_at
@@ -176,13 +192,14 @@ export class StaffCatalogController {
       const s = (
         await c.query<{ id: string }>(
           `INSERT INTO service (clinic_id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, bookable_online, requires_anamnesis, capacity_per_block,
-                                 unit_label, min_qty, max_qty, short_benefit, objectives)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+                                 unit_label, min_qty, max_qty, short_benefit, objectives, info_session, info_result, info_recovery, info_comfort)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
           [clinic.id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block,
-           b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives],
+           b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
         )
       ).rows[0];
       await this.writeLinks(c, clinic.id, s.id, b);
+      await syncFicha(c, s.id, b);
       await audit(c, u, 'create_service', 'service', s.id, null, b);
       return s.id;
     });
@@ -199,11 +216,12 @@ export class StaffCatalogController {
       await c.query(
         `UPDATE service SET name=$2, category=$3, duration_min=$4, buffer_before_min=$5, buffer_after_min=$6, price_cents=$7,
                 bookable_online=$8, requires_anamnesis=$9, capacity_per_block=$10, unit_label=$11, min_qty=$12, max_qty=$13, short_benefit=$14, objectives=$15,
-                updated_at=now() WHERE id=$1`,
+                info_session=$16, info_result=$17, info_recovery=$18, info_comfort=$19, updated_at=now() WHERE id=$1`,
         [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block,
-         b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives],
+         b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
       );
       await this.writeLinks(c, clinic.id, id, b);
+      await syncFicha(c, id, b);
       await audit(c, u, 'update_service', 'service', id, before, b);
     });
     return (await this.list(clinic.id, id))[0];

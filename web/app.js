@@ -88,9 +88,9 @@ const telas = {
   inicio() {
     const lista = s.servicos.length
       ? s.servicos.map((v) => { const na = s.sacola.find((l) => l.service.id === v.id);
-          return `<button class="servico" data-servico="${v.id}">
+          return `<button class="servico" data-ficha="${v.id}" aria-label="Ver detalhes de ${esc(v.name)}">
           <div><div class="det">${esc(CATEGORIAS[v.category] || cap(v.category || ''))}</div><div class="nome">${esc(v.name)}</div>${v.short_benefit ? `<div class="det">${esc(v.short_benefit)}</div>` : ''}</div>
-          <div class="preco">${brl(v.price_cents)}${v.max_qty > 1 || v.unit_label === 'ml' ? `<small> por ${esc(v.unit_label)}</small>` : ''}<span class="add">${na ? 'Na sacola' : 'Adicionar'}</span></div></button>`; }).join('')
+          <div class="preco">${brl(v.price_cents)}${v.max_qty > 1 || v.unit_label === 'ml' ? `<small> por ${esc(v.unit_label)}</small>` : ''}<span class="add">${na ? 'Na sacola' : 'Ver detalhes'}</span></div></button>`; }).join('')
       : `<p class="vazio">${s.erro ? '' : 'Carregando procedimentos…'}</p>`;
     return `<section class="capa">${LOGO_NEG}<h1>Realce o que é seu.</h1><p>Preço na vitrine, critério na mão.</p></section>
     ${faixaUnidade()}
@@ -104,6 +104,26 @@ const telas = {
       ${s.clinica?.contact?.whatsapp_e164 ? `<div class="cartao contato"><div><div style="font-weight:600">Dúvidas antes de agendar?</div><div class="sub">Fale com a nossa equipe no WhatsApp ${esc(telClinica())}</div></div>${botaoWa('Olá! Quero saber mais sobre os procedimentos da VERAZ.', 'Chamar')}</div>` : ''}
       <div class="marca-rodape"><img src="/brand/veraz-nome.svg" alt="VERAZ"></div>
     </main>`;
+  },
+
+  ficha() {
+    const v = s.servicos.find((x) => x.id === s.ficha);
+    if (!v) return telas.inicio();
+    const na = s.sacola.some((l) => l.service.id === v.id);
+    const i = v.info || {};
+    const itens = [['Duração do procedimento', i.session || (v.duration_min ? `Cerca de ${v.duration_min} min` : null)], ['Duração do resultado', i.result], ['Recuperação', i.recovery], ['Anestesia e desconforto', i.comfort]]
+      .filter(([, val]) => val).map(([k, val]) => `<div class="attr"><span class="sub">${k}</span><b>${esc(val)}</b></div>`).join('');
+    const faixa = v.max_qty > v.min_qty ? `De ${v.min_qty} a ${v.max_qty} ${esc(v.unit_label)}` : `${v.min_qty} ${esc(v.unit_label)}`;
+    return `<header class="topo"><button class="voltar" data-ir="inicio" aria-label="Voltar">${VOLTAR}</button><div><div class="passo">${esc(CATEGORIAS[v.category] || cap(v.category || ''))}</div><div class="tit">${esc(v.name)}</div></div></header>
+    <main>
+      <div class="cartao">
+        ${v.short_benefit ? `<p style="margin:0 0 12px">${esc(v.short_benefit)}</p>` : ''}
+        <div class="preco-ficha"><b>${brl(v.price_cents)}</b> <span class="sub">por ${esc(v.unit_label)} · ${faixa}</span></div>
+      </div>
+      ${itens ? `<div class="cartao attrs">${itens}</div>` : ''}
+      <div class="aviso">Valores médios: variam de pessoa para pessoa. A profissional confirma a indicação e a quantidade na avaliação.</div>
+    </main>
+    <footer class="rodape">${na ? '<button class="btn" data-ir="sacola">Ir para a sacola</button>' : `<button class="btn" data-servico="${v.id}">Adicionar à sacola</button>`}</footer>`;
   },
 
   sacola() {
@@ -353,6 +373,7 @@ app.addEventListener('click', async (ev) => {
   if (b.dataset.ir) return ir(b.dataset.ir);
   if (b.dataset.unidade) { try { await entrarNaUnidade(b.dataset.unidade); } catch (e) { falha(e.message); } return; }
   if (b.dataset.periodo) { s.periodo = b.dataset.periodo; s.slot = null; return render(); }
+  if (b.dataset.ficha) { s.ficha = b.dataset.ficha; return ir('ficha'); }
   if (b.dataset.servico) {
     const sv = s.servicos.find((x) => x.id === b.dataset.servico);
     if (!s.sacola.some((l) => l.service.id === sv.id)) s.sacola.push({ service: sv, quantity: sv.min_qty || 1 });

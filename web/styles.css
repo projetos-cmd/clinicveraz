@@ -141,3 +141,10 @@ a.btn { text-decoration: none; }
 .qtd button[disabled] { opacity: .3; cursor: default; }
 .qtd button:focus-visible { outline: 2px solid var(--vinho); outline-offset: 2px; }
 .qtd span { min-width: 48px; text-align: center; font-weight: 600; }
+
+/* ficha do procedimento */
+.attrs { display: grid; gap: 0; padding: 4px 16px; }
+.attr { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--linha); }
+.attr:last-child { border-bottom: 0; }
+.attr b { text-align: right; font-weight: 600; }
+.preco-ficha b { font-size: 22px; }
