@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Teste de fumaça da F1 contra um ambiente publicado (staging).
+# Uso: API_URL=http://... scripts/smoke-staging.sh
+set -euo pipefail
+API="${API_URL:?defina API_URL}/v1"
+CLINIC=22222222-2222-2222-2222-222222222222
+SERVICE=55555555-5555-5555-5555-555555555555
+PHONE="+55119$(shuf -i 10000000-99999999 -n 1)"
+J='content-type: application/json'
+step() { echo "== $*"; }
+fail() { echo "::error::$*"; exit 1; }
+
+step "Horários livres nos próximos 14 dias"
+FROM=$(date -u +%F); TO=$(date -u -d '+14 days' +%F)
+SLOT=$(curl -sf "$API/clinics/$CLINIC/availability?service_id=$SERVICE&from=$FROM&to=$TO" | jq -c '.slots[0] // empty')
+[ -n "$SLOT" ] || fail "nenhum horário livre"
+echo "$SLOT"
+
+step "Cadastro com consentimento"
+LEAD=$(curl -sf -H "$J" -d "{\"name\":\"Teste Fumaça\",\"phone_e164\":\"$PHONE\",\"consents\":[\"service\"],\"terms_version\":\"smoke\"}" \
+  "$API/clinics/$CLINIC/leads" | jq -r .id)
+
+step "Código de verificação (modo demonstração)"
+CODE=$(curl -sf -H "$J" -d "{\"phone_e164\":\"$PHONE\"}" "$API/otp" | jq -r .demo_code)
+[ "$CODE" != "null" ] || fail "staging sem demo_code"
+TOKEN=$(curl -sf -H "$J" -d "{\"phone_e164\":\"$PHONE\",\"code\":\"$CODE\"}" "$API/otp/verify" | jq -r .access_token)
+AUTH="authorization: Bearer $TOKEN"
+
+step "Reserva provisória"
+BODY=$(jq -nc --argjson s "$SLOT" --arg c "$CLINIC" --arg sv "$SERVICE" --arg l "$LEAD" \
+  '{clinic_id:$c, service_id:$sv, professional_id:$s.professional_id, starts_at:$s.starts_at, lead_id:$l, payment_method:"pix"}')
+APPT=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-$(date +%s%N)" -d "$BODY" "$API/appointments")
+echo "$APPT" | jq -c '{status, payment: .payment.status, amount: .payment.amount_cents}'
+[ "$(echo "$APPT" | jq -r .status)" = "hold" ] || fail "reserva não ficou em hold"
+ID=$(echo "$APPT" | jq -r .id); PAY=$(echo "$APPT" | jq -r .payment.id)
+
+step "Pagamento simulado aprovado"
+ST=$(curl -sf -H "$J" -d '{"status":"approved"}' "$API/dev/payments/$PAY/simulate" | jq -r .status)
+[ "$ST" = "confirmed" ] || fail "reserva não confirmou ($ST)"
+
+step "Cancelamento com estorno"
+R=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel")
+echo "$R" | jq -c '{status: .appointment.status, refund: .refund.status}'
+[ "$(echo "$R" | jq -r .refund.status)" = "approved" ] || fail "estorno não aprovado"
+
+echo "F1 ok: reservar, pagar, confirmar, cancelar e estornar no staging"

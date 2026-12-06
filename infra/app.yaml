@@ -131,6 +131,15 @@ Resources:
       AutoMinorVersionUpgrade: true
       CopyTagsToSnapshot: true
 
+  AppSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "clinicveraz/${Env}/token-secret"
+      Description: Chave HMAC dos tokens de cliente e dos codigos OTP.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
   # ------------------------------------------------------------- ECS / API
   LogGroup:
     Type: AWS::Logs::LogGroup
@@ -162,7 +171,9 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !GetAtt Database.MasterUserSecret.SecretArn
+                Resource:
+                  - !GetAtt Database.MasterUserSecret.SecretArn
+                  - !Ref AppSecret
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -199,9 +210,14 @@ Resources:
             - { Name: DB_USER, Value: app_admin }
             - { Name: DB_SSL, Value: "true" }
             - { Name: APP_ENV, Value: !Ref Env }
+            # Staging: dados de demonstracao e codigo OTP visivel (sem WhatsApp ainda).
+            - { Name: SEED_DEMO, Value: !If [IsProd, "false", "true"] }
+            - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"
+            - Name: TOKEN_SECRET
+              ValueFrom: !Ref AppSecret
           LogConfiguration:
             LogDriver: awslogs
             Options:

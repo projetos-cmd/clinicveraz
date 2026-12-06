@@ -148,7 +148,18 @@ paths:
                 phone_e164: { $ref: '#/components/schemas/Phone' }
                 channel: { type: string, enum: [whatsapp, sms], default: whatsapp }
       responses:
-        '202': { description: Código enviado }
+        '202':
+          description: Código enviado
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sent]
+                properties:
+                  sent: { type: boolean }
+                  demo_code:
+                    type: string
+                    description: Só fora de produção, com mensageria simulada (staging sem WhatsApp).
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /otp/verify:

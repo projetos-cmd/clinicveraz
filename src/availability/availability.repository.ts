@@ -16,6 +16,7 @@ export interface ClinicRow {
 export interface ServiceRow {
   id: string;
   name: string;
+  category: string;
   duration_min: number;
   buffer_before_min: number;
   buffer_after_min: number;
@@ -47,7 +48,7 @@ export class AvailabilityRepository {
 
   async onlineServices(clinicId: string): Promise<ServiceRow[]> {
     return this.db.query<ServiceRow>(
-      `SELECT id, name, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
+      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
          FROM service WHERE clinic_id = $1 AND bookable_online ORDER BY name`,
       [clinicId],
     );
@@ -55,7 +56,7 @@ export class AvailabilityRepository {
 
   async service(clinicId: string, serviceId: string): Promise<ServiceRow | null> {
     const rows = await this.db.query<ServiceRow>(
-      `SELECT id, name, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
+      `SELECT id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, requires_anamnesis, requires_evaluation
          FROM service WHERE clinic_id = $1 AND id = $2 AND bookable_online`,
       [clinicId, serviceId],
     );
