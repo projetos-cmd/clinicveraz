@@ -1,0 +1,128 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  VERAZ Agendamento - bootstrap. Permite que o GitHub Actions do repositorio
+  projetos-cmd/clinicveraz publique na AWS sem chave de acesso (OIDC),
+  e cria um alerta de custo mensal.
+
+Parameters:
+  GitHubOrg:
+    Type: String
+    Default: projetos-cmd
+  GitHubRepo:
+    Type: String
+    Default: clinicveraz
+  CreateOIDCProvider:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: Use "false" so se a conta ja tiver o provedor token.actions.githubusercontent.com.
+  MonthlyBudgetUSD:
+    Type: Number
+    Default: 100
+    Description: Teto mensal em dolares para alerta de custo.
+  AlertEmail:
+    Type: String
+    Description: E-mail que recebe o alerta de custo (80% e 100% do teto).
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+
+Conditions:
+  MakeProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+
+Resources:
+  GitHubOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: clinicveraz-github-deploy
+      Description: Assumida apenas pelo GitHub Actions do repositorio da VERAZ (branch main e ambientes staging/production).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub repo:${GitHubOrg}/${GitHubRepo}:ref:refs/heads/main
+                  - !Sub repo:${GitHubOrg}/${GitHubRepo}:environment:staging
+                  - !Sub repo:${GitHubOrg}/${GitHubRepo}:environment:production
+      ManagedPolicyArns:
+        # Cria e altera a infraestrutura (ECS, RDS, rede, logs), sem administrar usuarios.
+        - arn:aws:iam::aws:policy/PowerUserAccess
+      Policies:
+        - PolicyName: manage-app-roles-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # IAM restrito a papeis da propria aplicacao (prefixo clinicveraz-).
+              - Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PassRole
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/clinicveraz-app-*
+              - Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+              # Nunca pode mexer no proprio papel de publicacao.
+              - Effect: Deny
+                Action: "iam:*"
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/clinicveraz-github-deploy
+
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: clinicveraz-mensal
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUSD
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  DeployRoleArn:
+    Description: Copie este valor para a variavel AWS_DEPLOY_ROLE_ARN no GitHub (Settings > Secrets and variables > Actions > Variables).
+    Value: !GetAtt GitHubDeployRole.Arn

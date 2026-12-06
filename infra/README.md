@@ -1,0 +1,19 @@
+# Infraestrutura AWS
+
+## Passo 0 — bootstrap (uma vez, feito pelo dono da conta)
+
+Cria o acesso do GitHub à AWS **sem chave de acesso** (OIDC) e um alerta de custo mensal.
+
+1. Entre no console da AWS com a região **América do Sul (São Paulo) sa-east-1** selecionada.
+2. Abra **CloudFormation → Criar pilha → Com novos recursos**.
+3. Escolha **Fazer upload de um arquivo de modelo** e envie `infra/bootstrap-github-oidc.yaml`.
+4. Nome da pilha: `clinicveraz-bootstrap`. Preencha `AlertEmail`; os demais podem ficar no padrão.
+5. Na última tela, marque a caixa que reconhece a criação de recursos IAM e clique em **Enviar**.
+6. Quando o status for `CREATE_COMPLETE`, abra **Saídas** e copie `DeployRoleArn`.
+7. No GitHub: **Settings → Secrets and variables → Actions → Variables → New repository variable**
+   - Nome: `AWS_DEPLOY_ROLE_ARN`
+   - Valor: o ARN copiado (não é segredo; é só o endereço do papel).
+
+O papel criado só pode ser assumido pelo GitHub Actions deste repositório, na branch `main`
+ou nos ambientes `staging`/`production`. Ele cria a infraestrutura da aplicação, mas não
+administra usuários nem consegue alterar o próprio acesso.

@@ -25,3 +25,4 @@ jobs:
         env:
           TEST_ADMIN_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
       - run: npx -y @redocly/cli@latest lint openapi.yaml
+      - run: pip install cfn-lint && cfn-lint infra/*.yaml
