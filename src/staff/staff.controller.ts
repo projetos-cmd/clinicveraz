@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AvailabilityModule, AvailabilityService, blockView } from '../availability/availability.controller';
 import { AvailabilityRepository, ClinicRow } from '../availability/availability.repository';
 import { BookingModule } from '../booking/booking.controller';
-import { BookingService } from '../booking/booking.service';
+import { BookingService, insertItems } from '../booking/booking.service';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
 import { StaffRetentionController } from './staff-retention.controller';
@@ -110,7 +110,27 @@ const ServiceInput = z.object({
   needs_room: z.boolean().default(false),
   professional_ids: z.array(UUID).default([]),
   capacity_per_block: z.number().int().min(1).max(50).default(3),
-});
+  unit_label: z.enum(['ml']).default('ml'),
+  min_qty: z.number().int().min(1).max(20).default(1),
+  max_qty: z.number().int().min(1).max(20).default(1),
+  short_benefit: z.string().trim().max(90).nullable().optional(),
+  objectives: z.array(z.string().trim().min(2).max(40)).max(10).default([]),
+  info_session: z.string().trim().max(60).nullable().optional(),
+  info_result: z.string().trim().max(60).nullable().optional(),
+  info_recovery: z.string().trim().max(60).nullable().optional(),
+  info_comfort: z.string().trim().max(60).nullable().optional(),
+}).refine((x) => x.max_qty >= x.min_qty, { message: 'quantidade máxima menor que a mínima', path: ['max_qty'] });
+
+const info = (b: z.infer<typeof ServiceInput>) => [b.info_session || null, b.info_result || null, b.info_recovery || null, b.info_comfort || null];
+
+/** A ficha é igual em todas as unidades: replica para o mesmo procedimento (mesmo nome) nas outras unidades. Preço e vagas continuam por unidade. */
+async function syncFicha(c: PoolClient, id: string, b: z.infer<typeof ServiceInput>) {
+  await c.query(
+    `UPDATE service SET info_session=$2, info_result=$3, info_recovery=$4, info_comfort=$5, updated_at=now()
+      WHERE id <> $1 AND archived_at IS NULL AND lower(name) = lower($6)`,
+    [id, ...info(b), b.name],
+  );
+}
 
 @Controller('staff')
 @UseGuards(StaffGuard)
@@ -124,7 +144,8 @@ export class StaffCatalogController {
   private async list(clinicId: string, id?: string) {
     return this.db.query(
       `SELECT s.id, s.name, s.category, s.duration_min, s.buffer_before_min, s.buffer_after_min, s.price_cents,
-              s.bookable_online, s.requires_anamnesis, s.capacity_per_block,
+              s.bookable_online, s.requires_anamnesis, s.capacity_per_block, s.unit_label, s.min_qty, s.max_qty, s.short_benefit, s.objectives,
+              s.info_session, s.info_result, s.info_recovery, s.info_comfort,
               EXISTS (SELECT 1 FROM service_resource_requirement r WHERE r.service_id = s.id AND r.resource_type = 'room') AS needs_room,
               COALESCE((SELECT array_agg(sp.professional_id ORDER BY sp.professional_id) FROM service_professional sp WHERE sp.service_id = s.id), '{}') AS professional_ids,
               s.updated_at
@@ -170,12 +191,15 @@ export class StaffCatalogController {
     const id = await this.db.tx(async (c) => {
       const s = (
         await c.query<{ id: string }>(
-          `INSERT INTO service (clinic_id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, bookable_online, requires_anamnesis, capacity_per_block)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-          [clinic.id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block],
+          `INSERT INTO service (clinic_id, name, category, duration_min, buffer_before_min, buffer_after_min, price_cents, bookable_online, requires_anamnesis, capacity_per_block,
+                                 unit_label, min_qty, max_qty, short_benefit, objectives, info_session, info_result, info_recovery, info_comfort)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
+          [clinic.id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block,
+           b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
         )
       ).rows[0];
       await this.writeLinks(c, clinic.id, s.id, b);
+      await syncFicha(c, s.id, b);
       await audit(c, u, 'create_service', 'service', s.id, null, b);
       return s.id;
     });
@@ -191,10 +215,13 @@ export class StaffCatalogController {
     await this.db.tx(async (c) => {
       await c.query(
         `UPDATE service SET name=$2, category=$3, duration_min=$4, buffer_before_min=$5, buffer_after_min=$6, price_cents=$7,
-                bookable_online=$8, requires_anamnesis=$9, capacity_per_block=$10, updated_at=now() WHERE id=$1`,
-        [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block],
+                bookable_online=$8, requires_anamnesis=$9, capacity_per_block=$10, unit_label=$11, min_qty=$12, max_qty=$13, short_benefit=$14, objectives=$15,
+                info_session=$16, info_result=$17, info_recovery=$18, info_comfort=$19, updated_at=now() WHERE id=$1`,
+        [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block,
+         b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
       );
       await this.writeLinks(c, clinic.id, id, b);
+      await syncFicha(c, id, b);
       await audit(c, u, 'update_service', 'service', id, before, b);
     });
     return (await this.list(clinic.id, id))[0];
@@ -214,7 +241,10 @@ export class StaffCatalogController {
 
 // ================================================================== reservas pela equipe e agenda
 const StaffBooking = z.object({
-  service_id: UUID,
+  service_id: UUID.optional(),
+  quantity: z.number().int().min(1).max(20).optional(),
+  items: z.array(z.object({ service_id: UUID, quantity: z.number().int().min(1).max(20) })).min(1).max(10).optional(),
+  beneficiary: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE }).optional(),
   starts_at: z.string().min(10),
   customer: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE, email: z.string().email().optional().or(z.literal('').transform(() => undefined)) }),
   price_cents: z.number().int().min(0).max(100_000_00).optional(),
@@ -237,10 +267,16 @@ export class StaffAgendaController {
   @Get('availability')
   @Requires('reservar')
   async slots(@Staff() u: StaffUser, @Query() q: Record<string, string>) {
-    const p = parse(z.object({ service_id: UUID, from: DAY, to: DAY, clinic_id: UUID.optional() }), q);
+    const p = parse(z.object({ service_id: UUID.optional(), service_ids: z.string().optional(), from: DAY, to: DAY, clinic_id: UUID.optional() }), q);
     const clinic = await clinicFor(this.db, this.repo, u, p.clinic_id);
-    const service = await this.repo.serviceForStaff(clinic.id, p.service_id);
-    if (!service) throw notFound('Procedimento não encontrado');
+    const ids = [...new Set([p.service_id, ...(p.service_ids ?? '').split(',')].map((x) => x?.trim()).filter(Boolean) as string[])];
+    if (!ids.length) throw badRequest('Informe o procedimento');
+    const service = [];
+    for (const id of ids) {
+      const sv = await this.repo.serviceForStaff(clinic.id, id);
+      if (!sv) throw notFound('Procedimento não encontrado');
+      service.push(sv);
+    }
     if (DateTime.fromISO(p.to).diff(DateTime.fromISO(p.from), 'days').days > 31) throw badRequest('Período máximo de 31 dias');
     // A equipe pode encaixar sem a antecedência mínima do site; as vagas do bloco valem igual.
     const blocks = await this.availability.blocks(clinic, service, p.from, p.to, { staff: true });
@@ -257,20 +293,21 @@ export class StaffAgendaController {
     const dup = (await this.db.query<{ id: string }>(`SELECT id FROM appointment WHERE clinic_id = $1 AND idempotency_key = $2`, [clinic.id, key]))[0];
     if (dup) return this.one(dup.id);
 
-    const service = await this.repo.serviceForStaff(clinic.id, b.service_id);
-    if (!service) throw notFound('Procedimento não encontrado');
+    const lines = b.items ?? (b.service_id ? [{ service_id: b.service_id, quantity: b.quantity ?? 0 }] : []);
+    const { services, items, total } = await this.booking.priceCart(clinic.id, lines, true);
+    const service = services[0];
     const starts = new Date(b.starts_at);
     if (Number.isNaN(starts.getTime())) throw badRequest('starts_at inválido');
-    if (!(await this.availability.validBlock(clinic, service, starts, { staff: true }))) {
+    if (!(await this.availability.validBlock(clinic, services, starts, { staff: true }))) {
       throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível ou sem vaga');
     }
-    const ends = new Date(starts.getTime() + service.duration_min * 60_000);
-    const price = b.price_cents ?? service.price_cents;
+    const ends = new Date(starts.getTime() + services.reduce((t, x) => t + x.duration_min, 0) * 60_000);
+    const price = b.price_cents ?? total;
 
     try {
       const id = await this.db.tx(async (c) => {
         // As reservas da equipe contam nas mesmas vagas do bloco.
-        await this.availability.lockAndCheckCapacity(c, clinic, service, starts);
+        await this.availability.lockAndCheckCapacity(c, clinic, services, starts);
         const cust = (
           await c.query<{ id: string }>(
             `INSERT INTO customer (organization_id, name, phone_e164, email) VALUES ($1, $2, $3, $4)
@@ -300,18 +337,21 @@ export class StaffAgendaController {
         const a = (
           await c.query<{ id: string }>(
             `INSERT INTO appointment (clinic_id, customer_id, service_id, starts_at, ends_at, status, channel,
-                                      price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes, paid_with_credit_id)
-             VALUES ($1,$2,$3,$4,$5,'confirmed','reception',$6,0,$7,$8,$9,$10,$11) RETURNING id`,
-            [clinic.id, cust.id, service.id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null],
+                                      price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes, paid_with_credit_id,
+                                      beneficiary_name, beneficiary_phone_e164)
+             VALUES ($1,$2,$3,$4,$5,'confirmed','reception',$6,0,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+            [clinic.id, cust.id, service.id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null,
+             b.beneficiary?.name ?? null, b.beneficiary?.phone_e164 ?? null],
           )
         ).rows[0];
+        await insertItems(c, a.id, items);
         if (credit) await c.query(`UPDATE customer_credit SET used_at = now(), used_appointment_id = $2 WHERE id = $1`, [credit.id, a.id]);
         await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,'appointment.confirmed','appointment',$2,$3)`, [
           clinic.id,
           a.id,
           JSON.stringify({ channel: 'staff', payment_at_clinic: true }),
         ]);
-        await audit(c, u, 'staff_booking', 'appointment', a.id, null, { service_id: service.id, starts_at: starts.toISOString(), price_cents: price });
+        await audit(c, u, 'staff_booking', 'appointment', a.id, null, { items, starts_at: starts.toISOString(), price_cents: price, list_price_cents: total });
         return a.id;
       });
       return this.one(id);

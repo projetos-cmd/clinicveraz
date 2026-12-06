@@ -134,6 +134,24 @@ describe('Painel da equipe', () => {
     expect((await call('GET', '/staff/services', undefined, admin)).body.data.find((s: any) => s.id === c.body.id)).toBeUndefined();
   });
 
+  it('ficha do procedimento: atributos aparecem no site e são iguais em todas as unidades', async () => {
+    const u = await call('POST', '/staff/units', { name: 'VERAZ Ficha', slug: 'ficha-teste', whatsapp_e164: '+5511900002222', hours: [{ weekday: 1, period: 'manha', start: '10:00', end: '12:00' }] }, admin);
+    const base = { name: 'Bioestimulador', category: 'pele', duration_min: 40, bookable_online: true };
+    const a = await call('POST', '/staff/services', { ...base, price_cents: 50000 }, admin);
+    const b = await call('POST', `/staff/services?clinic_id=${u.body.id}`, { ...base, price_cents: 70000 }, admin);
+    expect(b.status).toBe(201);
+    const ficha = { info_session: '30 a 45 min', info_result: '12 a 18 meses, em média', info_recovery: 'Volta à rotina no mesmo dia', info_comfort: 'Anestésico tópico' };
+    expect((await call('PATCH', `/staff/services/${a.body.id}`, ficha, admin)).body).toMatchObject(ficha);
+    const outra = (await call('GET', `/staff/services?clinic_id=${u.body.id}`, undefined, admin)).body.data.find((s: any) => s.id === b.body.id);
+    expect(outra).toMatchObject({ ...ficha, price_cents: 70000 }); // ficha replica; preço continua da unidade
+    const site = (await call('GET', `/clinics/${CLINIC}/services`)).body.data.find((s: any) => s.id === a.body.id);
+    expect(site.info).toEqual({ session: '30 a 45 min', result: '12 a 18 meses, em média', recovery: 'Volta à rotina no mesmo dia', comfort: 'Anestésico tópico' });
+    expect((await call('PATCH', `/staff/services/${a.body.id}`, { info_result: 'x'.repeat(61) }, admin)).status).toBe(400);
+    await call('DELETE', `/staff/services/${a.body.id}`, undefined, admin);
+    await call('DELETE', `/staff/services/${b.body.id}?clinic_id=${u.body.id}`, undefined, admin);
+    expect((await call('DELETE', `/staff/units/${u.body.id}`, undefined, admin)).status).toBe(204);
+  });
+
   let bookingId: string;
   it('vendas: Luciana reserva sem pagamento; as reservas dela contam nas vagas do bloco', async () => {
     const av = await call('GET', `/staff/availability?service_id=${HIALURONICO}&from=${TUE}&to=${TUE}`, undefined, luciana);
@@ -164,7 +182,7 @@ describe('Painel da equipe', () => {
     expect(ag.status).toBe(200);
     expect(ag.body.clinic).toMatchObject({ name: 'VERAZ Penha', block_minutes: 15, unit_capacity_per_block: 2 });
     expect(ag.body.hours.length).toBe(18);
-    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico 1 ml', checked_in_at: null });
+    expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico · 1 ml', checked_in_at: null });
 
     expect((await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, luciana)).status).toBe(403);
     const ci = await call('POST', `/staff/appointments/${bookingId}/status`, { status: 'in_service' }, recepcao);

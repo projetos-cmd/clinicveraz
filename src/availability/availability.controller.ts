@@ -11,10 +11,12 @@ const uuid = () => z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 const AvailabilityQuery = z
   .object({
-    service_id: uuid(),
+    service_id: uuid().optional(),
+    service_ids: z.string().optional(), // sacola: ids separados por vírgula
     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   })
+  .refine((q) => q.service_id || q.service_ids, { message: 'informe service_id ou service_ids' })
   .refine((q) => q.from <= q.to, { message: '`from` deve ser <= `to`' })
   .refine((q) => DateTime.fromISO(q.to).diff(DateTime.fromISO(q.from), 'days').days <= MAX_RANGE_DAYS, {
     message: `Intervalo máximo de ${MAX_RANGE_DAYS} dias`,
@@ -39,15 +41,16 @@ export class AvailabilityService {
     return c;
   }
 
-  /** Blocos com vaga para o procedimento entre `from` e `to` (dias no fuso da unidade). */
-  async blocks(clinic: ClinicRow, service: ServiceRow, from: string, to: string, o: BlockOptions = {}): Promise<Block[]> {
+  /** Blocos com vaga para todos os procedimentos da sacola entre `from` e `to` (dias no fuso da unidade). */
+  async blocks(clinic: ClinicRow, svc: ServiceRow | ServiceRow[], from: string, to: string, o: BlockOptions = {}): Promise<Block[]> {
+    const services = Array.isArray(svc) ? svc : [svc];
     const now = o.now ?? new Date();
     const lo = DateTime.fromISO(from, { zone: clinic.timezone }).startOf('day').toJSDate();
     const hi = DateTime.fromISO(to, { zone: clinic.timezone }).plus({ days: 1 }).startOf('day').toJSDate();
     const [hours, closures, taken] = await Promise.all([
       this.repo.hours(clinic.id),
       this.repo.closures(clinic.id, lo, hi),
-      this.repo.taken(clinic.id, service.id, lo, hi, o.ignoreAppointmentId),
+      this.repo.taken(clinic.id, services.map((x) => x.id), lo, hi, o.ignoreAppointmentId),
     ]);
     const envLead = process.env.MIN_LEAD_MINUTES;
     return freeBlocks({
@@ -61,33 +64,34 @@ export class AvailabilityService {
       minLeadMinutes: o.staff ? 0 : envLead !== undefined ? Number(envLead) : clinic.min_lead_minutes,
       horizonDays: o.staff ? 180 : clinic.booking_horizon_days,
       unitCapacity: clinic.unit_capacity_per_block,
-      serviceCapacity: service.capacity_per_block,
       unitTaken: taken.unit,
-      serviceTaken: taken.service,
+      services: services.map((x) => ({ capacity: x.capacity_per_block, taken: taken.byService.get(x.id) ?? new Map() })),
     });
   }
 
   /** O horário pedido é um bloco válido (funcionamento, fechamento, antecedência) com vaga agora? */
-  async validBlock(clinic: ClinicRow, service: ServiceRow, startsAt: Date, o: BlockOptions = {}): Promise<Block | null> {
+  async validBlock(clinic: ClinicRow, svc: ServiceRow | ServiceRow[], startsAt: Date, o: BlockOptions = {}): Promise<Block | null> {
     const day = DateTime.fromJSDate(startsAt, { zone: clinic.timezone }).toISODate()!;
-    return (await this.blocks(clinic, service, day, day, o)).find((b) => Date.parse(b.startsAt) === startsAt.getTime()) ?? null;
+    return (await this.blocks(clinic, svc, day, day, o)).find((b) => Date.parse(b.startsAt) === startsAt.getTime()) ?? null;
   }
 
   /**
    * Trava de capacidade dentro da transação da reserva: serializa reservas da unidade
    * (lock na linha da unidade) e reconta as vagas do bloco. Lança 409 se lotou.
    */
-  async lockAndCheckCapacity(c: PoolClient, clinic: ClinicRow, service: ServiceRow, startsAt: Date, ignoreAppointmentId?: string) {
+  async lockAndCheckCapacity(c: PoolClient, clinic: ClinicRow, svc: ServiceRow | ServiceRow[], startsAt: Date, ignoreAppointmentId?: string) {
+    const services = Array.isArray(svc) ? svc : [svc];
     await c.query(`SELECT id FROM clinic WHERE id = $1 FOR UPDATE`, [clinic.id]);
-    const t = await this.repo.taken(clinic.id, service.id, startsAt, new Date(startsAt.getTime() + 1), ignoreAppointmentId, c);
+    const t = await this.repo.taken(clinic.id, services.map((x) => x.id), startsAt, new Date(startsAt.getTime() + 1), ignoreAppointmentId, c);
     const k = startsAt.getTime();
-    if ((t.unit.get(k) ?? 0) >= clinic.unit_capacity_per_block || (t.service.get(k) ?? 0) >= service.capacity_per_block) {
+    const full = (t.unit.get(k) ?? 0) >= clinic.unit_capacity_per_block || services.some((x) => (t.byService.get(x.id)?.get(k) ?? 0) >= x.capacity_per_block);
+    if (full) {
       throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'As vagas desse horário acabaram de ser preenchidas. Escolha outro.');
     }
   }
 
   /** Próximos blocos livres a partir de um horário (sugestões quando lota). */
-  async suggestions(clinic: ClinicRow, service: ServiceRow, after: Date, n = 3, o: BlockOptions = {}) {
+  async suggestions(clinic: ClinicRow, service: ServiceRow | ServiceRow[], after: Date, n = 3, o: BlockOptions = {}) {
     const from = DateTime.fromJSDate(after, { zone: clinic.timezone }).toISODate()!;
     const to = DateTime.fromJSDate(after, { zone: clinic.timezone }).plus({ days: 7 }).toISODate()!;
     return (await this.blocks(clinic, service, from, to, o)).filter((b) => Date.parse(b.startsAt) > after.getTime()).slice(0, n);
@@ -157,7 +161,13 @@ export class ClinicController {
         name: s.name,
         category: s.category,
         duration_min: s.duration_min,
-        price_cents: s.price_cents,
+        price_cents: s.price_cents, // por unidade de medida
+        unit_price_cents: s.price_cents,
+        unit_label: s.unit_label,
+        min_qty: s.min_qty,
+        max_qty: s.max_qty,
+        short_benefit: s.short_benefit,
+        info: { session: s.info_session, result: s.info_result, recovery: s.info_recovery, comfort: s.info_comfort },
         deposit_cents: depositCents(s.price_cents, c.deposit_pct),
         requires_anamnesis: s.requires_anamnesis,
         requires_evaluation: s.requires_evaluation,
@@ -172,10 +182,16 @@ export class ClinicController {
     const q = parsed.data;
     const clinic = await this.svc.clinicOr404(clinicId);
     if (!clinic.active) throw notFound('Unidade não encontrada');
-    const service = await this.repo.service(clinicId, q.service_id);
-    if (!service) throw notFound('Procedimento não encontrado ou não reservável online');
-    const blocks = await this.svc.blocks(clinic, service, q.from, q.to);
-    return { service_id: service.id, timezone: clinic.timezone, block_minutes: clinic.block_minutes, slots: blocks.map(blockView) };
+    const ids = [...new Set([q.service_id, ...(q.service_ids ?? '').split(',')].map((x) => x?.trim()).filter(Boolean) as string[])];
+    if (ids.length > 10 || ids.some((x) => !/^[0-9a-f-]{36}$/i.test(x))) throw badRequest('service_ids inválido');
+    const services = [];
+    for (const id of ids) {
+      const sv = await this.repo.service(clinicId, id);
+      if (!sv) throw notFound('Procedimento não encontrado ou não reservável online');
+      services.push(sv);
+    }
+    const blocks = await this.svc.blocks(clinic, services, q.from, q.to);
+    return { service_ids: ids, service_id: ids[0], timezone: clinic.timezone, block_minutes: clinic.block_minutes, slots: blocks.map(blockView) };
   }
 }
 

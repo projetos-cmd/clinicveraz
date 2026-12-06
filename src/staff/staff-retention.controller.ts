@@ -58,9 +58,9 @@ export class StaffRetentionController {
     const p = parse(z.object({ day: DAY }), q);
     const a = await this.appointment(id, u);
     const clinic = await clinicFor(this.db, this.repo, u, a.clinic_id);
-    const service = await this.repo.serviceForStaff(clinic.id, a.service_id);
-    if (!service) throw notFound('Procedimento não está mais disponível');
-    const blocks = await this.availability.blocks(clinic, service, p.day, p.day, { staff: true, ignoreAppointmentId: a.id });
+    const services = await this.booking.servicesOf(null, clinic.id, a.id);
+    if (!services.length) throw notFound('Procedimento não está mais disponível');
+    const blocks = await this.availability.blocks(clinic, services, p.day, p.day, { staff: true, ignoreAppointmentId: a.id });
     return { slots: blocks.map(blockView) };
   }
 
@@ -124,18 +124,18 @@ export class StaffRetentionController {
 
     // remarcado: mesmo pagamento, novo horário.
     const clinic = await clinicFor(this.db, this.repo, u, a.clinic_id);
-    const service = await this.repo.serviceForStaff(clinic.id, a.service_id);
-    if (!service) throw notFound('Procedimento não está mais disponível');
+    const services = await this.booking.servicesOf(null, clinic.id, a.id);
+    if (!services.length) throw notFound('Procedimento não está mais disponível');
     const starts = new Date(b.starts_at);
     if (Number.isNaN(starts.getTime())) throw badRequest('starts_at inválido');
-    if (!(await this.availability.validBlock(clinic, service, starts, { staff: true, ignoreAppointmentId: id }))) {
+    if (!(await this.availability.validBlock(clinic, services, starts, { staff: true, ignoreAppointmentId: id }))) {
       throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível ou sem vaga');
     }
-    const ends = new Date(starts.getTime() + service.duration_min * 60_000);
+    const ends = new Date(starts.getTime() + services.reduce((t, x) => t + x.duration_min, 0) * 60_000);
     await this.db.tx(async (c) => {
       const cur = (await c.query(`SELECT status FROM appointment WHERE id = $1 FOR UPDATE`, [id])).rows[0];
       if (cur.status !== 'confirmed') throw conflict('A reserva mudou enquanto você atendia. Atualize a agenda.');
-      await this.availability.lockAndCheckCapacity(c, clinic, service, starts, id);
+      await this.availability.lockAndCheckCapacity(c, clinic, services, starts, id);
       await c.query(`UPDATE appointment SET starts_at = $2, ends_at = $3, updated_at = now() WHERE id = $1`, [id, starts, ends]);
       await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,'appointment.rescheduled','appointment',$2,$3)`, [
         clinic.id,

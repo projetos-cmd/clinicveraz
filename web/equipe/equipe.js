@@ -190,6 +190,7 @@ function gaveta() {
       <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div>
       ${a.professional_name ? `<div><span>Profissional</span><span>${esc(a.professional_name.replace(/ \(dev\)$/, ''))}</span></div>` : ''}
       ${a.checked_in_at ? `<div><span>Chegou</span><span>${hora(a.checked_in_at)}</span></div>` : ''}
+      ${a.beneficiary_name ? `<div><span>Presente para</span><span>${esc(a.beneficiary_name)} · ${esc(telBonito(a.beneficiary_phone_e164))}</span></div>` : ''}
       <div><span>WhatsApp</span><span><a href="https://wa.me/${esc(a.customer_phone.replace('+', ''))}" target="_blank" rel="noopener">${esc(telBonito(a.customer_phone))}</a></span></div>
       ${a.customer_email ? `<div><span>E-mail</span><span>${esc(a.customer_email)}</span></div>` : ''}
       <div><span>Valor</span><span>${brl(a.price_cents)}</span></div>
@@ -302,7 +303,8 @@ function telaReservar() {
   <div class="duas">
     <section class="cartao" style="display:grid;gap:14px">
       <div class="grade">
-        <label class="campo">Procedimento<select data-rv="serviceId"><option value="">Escolha…</option>${s.servicos.map((x) => `<option value="${x.id}" ${x.id === rv.serviceId ? 'selected' : ''}>${esc(x.name)} · ${brl(x.price_cents)}</option>`).join('')}</select></label>
+        <label class="campo">Procedimento<select data-rv="serviceId"><option value="">Escolha…</option>${s.servicos.map((x) => `<option value="${x.id}" ${x.id === rv.serviceId ? 'selected' : ''}>${esc(x.name)} · ${brl(x.price_cents)}/${esc(x.unit_label || 'ml')}</option>`).join('')}</select></label>
+        ${serv && serv.max_qty > serv.min_qty ? `<label class="campo">Quantidade<select data-rv="qtd">${Array.from({ length: serv.max_qty - serv.min_qty + 1 }, (_, k) => serv.min_qty + k).map((q) => `<option value="${q}" ${q === (rv.qtd || serv.min_qty) ? 'selected' : ''}>${q} ${esc(serv.unit_label)} · ${brl(serv.price_cents * q)}</option>`).join('')}</select></label>` : ''}
         <label class="campo">Data<select data-rv="dia">${dias.map((d) => `<option value="${d}" ${d === rv.dia ? 'selected' : ''}>${rotuloDia(d, { weekday: 'short', day: 'numeric', month: 'short' })}</option>`).join('')}</select></label>
       </div>
       ${!rv.serviceId ? '<p class="vazio">Escolha o procedimento para ver os horários.</p>'
@@ -316,7 +318,7 @@ function telaReservar() {
       <label class="campo">WhatsApp<input type="tel" name="phone" placeholder="(11) 98765-4321" required inputmode="numeric"></label>
       <label class="campo">E-mail <span class="sub">(opcional)</span><input type="email" name="email"></label>
       ${rv.creditos?.length ? `<label class="campo">Crédito da cliente<select name="credit_id"><option value="">Não usar crédito</option>${rv.creditos.map((c) => `<option value="${c.id}">Usar ${brl(c.amount_cents)} (${esc(c.origin_service)}, de ${fmt(c.created_at, { day: '2-digit', month: '2-digit' })})</option>`).join('')}</select></label>` : ''}
-      <label class="campo">Valor combinado<input type="text" name="price" inputmode="decimal" value="${serv ? (serv.price_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : ''}"></label>
+      <label class="campo">Valor combinado<input type="text" name="price" inputmode="decimal" value="${serv ? ((serv.price_cents * (rv.qtd || serv.min_qty)) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : ''}"></label>
       <label class="campo">Observação <span class="sub">(opcional)</span><textarea name="notes" maxlength="500" placeholder="Ex.: fechou pelo Instagram, paga no cartão na clínica"></textarea></label>
       <label class="check"><input type="checkbox" name="consent" required> A cliente autorizou o uso dos dados para o atendimento</label>
       <button class="btn" type="submit" ${rv.slot ? '' : 'disabled'}>${rv.slot ? `Confirmar · ${hora(rv.slot.starts_at)}` : 'Escolha um horário'}</button>
@@ -330,25 +332,34 @@ function telaProcedimentos() {
   const e = s.editServ;
   const linha = (x) => `<tr>
     <td><b>${esc(x.name)}</b><div class="sub">${esc(x.category)}</div></td>
-    <td class="num">${brl(x.price_cents)}</td>
-    <td class="opc">${x.duration_min} min${x.buffer_after_min ? ` + ${x.buffer_after_min}` : ''}</td>
+    <td class="num">${brl(x.price_cents)} <span class="sub">por ${esc(x.unit_label || 'ml')}</span></td>
+    <td class="opc">${x.min_qty === x.max_qty ? `${x.min_qty} ${esc(x.unit_label || 'ml')}` : `${x.min_qty} a ${x.max_qty} ${esc(x.unit_label || 'ml')}`}</td>
     <td class="opc">${x.bookable_online ? '<span class="st completed">No site</span>' : '<span class="st">Só equipe</span>'}</td>
     <td class="num"><button class="btn sec mini" data-editar="${x.id}">Editar</button></td></tr>`;
-  return `<div class="cabeca"><div><h2>Procedimentos</h2><div class="sub">Preço e duração valem para reservas novas. Reservas já feitas mantêm o valor da época.</div></div>
+  return `<div class="cabeca"><div><h2>Procedimentos</h2><div class="sub">Preço por ml desta unidade. Total = preço do ml × quantidade. Reservas já feitas mantêm o valor da época.</div></div>
     <button class="btn" data-editar="novo">Adicionar procedimento</button></div>
     ${e ? formServico(e) : ''}
-    <table class="tabela"><thead><tr><th>Procedimento</th><th class="num">Preço</th><th class="opc">Duração</th><th class="opc">Onde aparece</th><th></th></tr></thead>
+    <table class="tabela"><thead><tr><th>Procedimento</th><th class="num">Preço</th><th class="opc">Quantidade</th><th class="opc">Onde aparece</th><th></th></tr></thead>
     <tbody>${s.servicos.map(linha).join('') || '<tr><td colspan="5" class="vazio">Nenhum procedimento.</td></tr>'}</tbody></table>`;
 }
 function formServico(id) {
-  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, capacity_per_block: 3 } : s.servicos.find((v) => v.id === id);
+  const x = id === 'novo' ? { name: '', category: 'injetavel', duration_min: 30, buffer_before_min: 0, buffer_after_min: 10, price_cents: 0, bookable_online: true, requires_anamnesis: true, capacity_per_block: 3, unit_label: 'ml', min_qty: 1, max_qty: 1, short_benefit: '', objectives: [], info_session: '', info_result: '', info_recovery: '', info_comfort: '' } : s.servicos.find((v) => v.id === id);
   if (!x) return '';
   return `<form id="f-servico" class="cartao" style="display:grid;gap:14px" novalidate>
     <h3>${id === 'novo' ? 'Novo procedimento' : 'Editar ' + esc(x.name)}</h3>
     <div class="grade">
       <label class="campo" style="grid-column:span 2">Nome<input type="text" name="name" value="${esc(x.name)}" required></label>
-      <label class="campo">Preço (R$)<input type="text" name="price" inputmode="decimal" value="${(x.price_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}" required></label>
-      <label class="campo">Duração (min)<input type="number" name="duration_min" min="5" max="600" step="5" value="${x.duration_min}" required></label>
+      <label class="campo">Preço por ml (R$)<input type="text" name="price" inputmode="decimal" value="${(x.price_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}" required></label>
+      <label class="campo">Quantidade mínima (ml)<input type="number" name="min_qty" min="1" max="20" value="${x.min_qty ?? 1}" required></label>
+      <label class="campo">Quantidade máxima (ml)<input type="number" name="max_qty" min="1" max="20" value="${x.max_qty ?? 1}" required></label>
+      <label class="campo" style="grid-column:span 2">Frase curta no site <span class="sub">(até 90 caracteres, sem promessa de resultado)</span><input type="text" name="short_benefit" maxlength="90" value="${esc(x.short_benefit || '')}" placeholder="Ex.: volume e contorno com aspecto natural"></label>
+      <label class="campo" style="grid-column:span 2">Objetivos <span class="sub">(separados por vírgula; ainda não aparecem no site)</span><input type="text" name="objectives" value="${esc((x.objectives || []).join(', '))}" placeholder="Ex.: lábios, contorno"></label>
+      <div style="grid-column:1/-1" class="sub"><b>Ficha no site</b> (aparece quando a cliente toca no procedimento; igual em todas as unidades; use faixas médias, sem promessa)</div>
+      <label class="campo" style="grid-column:span 2">Duração do procedimento<input type="text" name="info_session" maxlength="60" value="${esc(x.info_session || '')}" placeholder="Ex.: 30 a 45 min"></label>
+      <label class="campo" style="grid-column:span 2">Duração do resultado<input type="text" name="info_result" maxlength="60" value="${esc(x.info_result || '')}" placeholder="Ex.: 9 a 12 meses, em média"></label>
+      <label class="campo" style="grid-column:span 2">Recuperação<input type="text" name="info_recovery" maxlength="60" value="${esc(x.info_recovery || '')}" placeholder="Ex.: volta à rotina no mesmo dia"></label>
+      <label class="campo" style="grid-column:span 2">Anestesia e desconforto<input type="text" name="info_comfort" maxlength="60" value="${esc(x.info_comfort || '')}" placeholder="Ex.: anestésico tópico"></label>
+      <label class="campo">Duração estimada (min)<input type="number" name="duration_min" min="5" max="600" step="5" value="${x.duration_min}" required></label>
       <label class="campo">Intervalo depois (min)<input type="number" name="buffer_after_min" min="0" max="120" step="5" value="${x.buffer_after_min}"></label>
       <label class="campo">Categoria<input type="text" name="category" value="${esc(x.category)}"></label>
       <label class="campo">Vagas por horário<input type="number" name="capacity_per_block" min="1" max="50" value="${x.capacity_per_block ?? 3}" required></label>
@@ -564,7 +575,16 @@ document.addEventListener('change', async (ev) => {
     if (s.rv.creditos.length) { const f = t.form, keep = Object.fromEntries(new FormData(f)); render(); const nf = document.getElementById('f-reserva'); for (const [k, v] of Object.entries(keep)) { const el = nf.elements[k]; if (el && el.type !== 'checkbox') el.value = v; else if (el) el.checked = !!v; } aviso('Esta cliente tem crédito disponível.'); }
     return;
   }
-  if (t.dataset.rv) { s.rv[t.dataset.rv] = t.value; if (t.dataset.rv === 'serviceId') s.rv.proId = ''; return buscarSlots(); }
+  if (t.dataset.rv === 'qtd') {
+    s.rv.qtd = Number(t.value);
+    const f = document.getElementById('f-reserva'); const keep = f ? Object.fromEntries(new FormData(f)) : {};
+    delete keep.price; // o valor acompanha a nova quantidade
+    render();
+    const nf = document.getElementById('f-reserva');
+    if (nf) for (const [k, v] of Object.entries(keep)) { const el = nf.elements[k]; if (el && el.type === 'checkbox') el.checked = !!v; else if (el) el.value = v; }
+    return;
+  }
+  if (t.dataset.rv) { s.rv[t.dataset.rv] = t.value; if (t.dataset.rv === 'serviceId') s.rv.qtd = null; return buscarSlots(); }
   if (t.dataset.papel) {
     try { const r = await api(`/staff/users/${t.dataset.papel}`, { method: 'PATCH', body: { role: t.value } }); Object.assign(s.users.find((u) => u.id === r.id), r); aviso('Papel atualizado.'); } catch (e) { aviso(e.message); render(); }
   }
@@ -586,7 +606,7 @@ document.addEventListener('submit', async (ev) => {
       if (!Number.isFinite(price)) throw new Error('Valor inválido.');
       if (!d.consent) throw new Error('Confirme a autorização de uso dos dados.');
       const r = await api('/staff/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
-        service_id: s.rv.serviceId, starts_at: s.rv.slot.starts_at,
+        service_id: s.rv.serviceId, quantity: Number(s.rv.qtd) || undefined, starts_at: s.rv.slot.starts_at,
         customer: { name: d.name.trim(), phone_e164: phone, email: d.email.trim() || undefined }, price_cents: price, notes: d.notes.trim() || undefined, credit_id: d.credit_id || undefined,
       } });
       s.rv.feito = r; s.ag.resp = null; aviso('Reserva confirmada na agenda.'); return render();
@@ -595,7 +615,12 @@ document.addEventListener('submit', async (ev) => {
       const price = parseBRL(d.price);
       if (!Number.isFinite(price)) throw new Error('Preço inválido.');
       const body = { name: d.name.trim(), category: (d.category || 'estetica').trim(), price_cents: price, duration_min: Number(d.duration_min), buffer_after_min: Number(d.buffer_after_min || 0),
-        bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, capacity_per_block: Number(d.capacity_per_block || 3) };
+        bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, capacity_per_block: Number(d.capacity_per_block || 3),
+        unit_label: 'ml', min_qty: Number(d.min_qty || 1), max_qty: Number(d.max_qty || 1), short_benefit: (d.short_benefit || '').trim() || null,
+        info_session: (d.info_session || '').trim() || null, info_result: (d.info_result || '').trim() || null,
+        info_recovery: (d.info_recovery || '').trim() || null, info_comfort: (d.info_comfort || '').trim() || null,
+        objectives: (d.objectives || '').split(',').map((o) => o.trim()).filter((o) => o.length >= 2) };
+      if (body.max_qty < body.min_qty) throw new Error('A quantidade máxima precisa ser maior ou igual à mínima.');
       const novo = s.editServ === 'novo';
       const r = await api(novo ? '/staff/services' : `/staff/services/${s.editServ}`, { method: novo ? 'POST' : 'PATCH', body });
       s.servicos = novo ? [...s.servicos, r].sort((a, b) => a.name.localeCompare(b.name)) : s.servicos.map((x) => (x.id === r.id ? r : x));

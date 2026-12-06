@@ -32,10 +32,10 @@ export interface BlocksInput {
   minLeadMinutes: number;
   horizonDays: number;
   unitCapacity: number;
-  serviceCapacity: number;
-  /** Reservas que já ocupam cada bloco: chave = epoch ms do início do bloco. */
+  /** Reservas que já ocupam cada bloco na unidade: chave = epoch ms do início do bloco. */
   unitTaken: Map<number, number>;
-  serviceTaken: Map<number, number>;
+  /** Um por procedimento da sacola: o bloco precisa ter vaga em todos. */
+  services: Array<{ capacity: number; taken: Map<number, number> }>;
 }
 
 export interface Block {
@@ -73,7 +73,7 @@ export function allBlocks(i: BlocksInput): Block[] {
           endsAt: t.plus({ minutes: i.blockMinutes }).toISO({ suppressMilliseconds: true })!,
           period: h.period,
           unitLeft: Math.max(0, i.unitCapacity - (i.unitTaken.get(ms) ?? 0)),
-          serviceLeft: Math.max(0, i.serviceCapacity - (i.serviceTaken.get(ms) ?? 0)),
+          serviceLeft: i.services.length ? Math.min(...i.services.map((x) => Math.max(0, x.capacity - (x.taken.get(ms) ?? 0)))) : 0,
         });
       }
     }

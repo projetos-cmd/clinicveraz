@@ -63,7 +63,7 @@ describe('API v1 — catálogo e disponibilidade', () => {
   it('GET /services calcula o sinal', async () => {
     const r = await get(`/clinics/${CLINIC}/services`);
     expect(r.body.data).toEqual([
-      expect.objectContaining({ id: SERVICE, name: 'Ácido hialurônico 1 ml', price_cents: 150000, deposit_cents: 150000, requires_anamnesis: true }),
+      expect.objectContaining({ id: SERVICE, name: 'Ácido hialurônico', price_cents: 150000, deposit_cents: 150000, requires_anamnesis: true }),
     ]);
   });
 
@@ -98,7 +98,8 @@ describe('API v1 — catálogo e disponibilidade', () => {
         DB_URL,
         `INSERT INTO appointment (id, clinic_id, customer_id, service_id, starts_at, ends_at, status, channel, price_cents, deposit_cents, hold_expires_at)
          VALUES ('${id}','${CLINIC}','66666666-6666-6666-6666-666666666666','${SERVICE}','${atDay(TUE, hhmm)}','${atDay(TUE, hhmm)}'::timestamptz + interval '45 min',
-                 '${status}','site',150000,150000, ${status === 'hold' ? "now() - interval '1 minute'" : 'NULL'})`,
+                 '${status}','site',150000,150000, ${status === 'hold' ? "now() - interval '1 minute'" : 'NULL'});
+         INSERT INTO appointment_item (appointment_id, service_id, quantity, unit_price_cents, total_cents) VALUES ('${id}','${SERVICE}',1,150000,150000)`,
       );
     await sql(DB_URL, `INSERT INTO customer (id, organization_id, name, phone_e164) VALUES ('66666666-6666-6666-6666-666666666666','11111111-1111-1111-1111-111111111111','Teste','+5511900000000')`);
     await ins('77777777-7777-7777-7777-777777777771', '10:00');

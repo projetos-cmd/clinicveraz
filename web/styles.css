@@ -128,3 +128,23 @@ a.btn { text-decoration: none; }
 .horas { grid-template-columns: repeat(4, 1fr); }
 .horas .slot { min-height: 48px; font-weight: 600; font-size: 16px; display: grid; place-items: center; }
 .nota-chegada { margin: 0; font-size: 13px; color: var(--suave); text-align: center; }
+
+/* sacola */
+.servico .preco { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.servico .preco small { font-weight: 400; font-size: 12px; color: var(--suave); }
+.servico .add { font-size: 12px; font-weight: 600; color: var(--framboesa); }
+.linha-sacola { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+.linha-sacola .nome { font-weight: 600; }
+.linha-rodape { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--linha); padding-top: 8px; }
+.qtd { display: flex; align-items: center; gap: 10px; }
+.qtd button { all: unset; cursor: pointer; width: 40px; height: 40px; border-radius: 20px; border: 1px solid var(--vinho); color: var(--vinho); display: grid; place-items: center; font-size: 20px; font-weight: 600; }
+.qtd button[disabled] { opacity: .3; cursor: default; }
+.qtd button:focus-visible { outline: 2px solid var(--vinho); outline-offset: 2px; }
+.qtd span { min-width: 48px; text-align: center; font-weight: 600; }
+
+/* ficha do procedimento */
+.attrs { display: grid; gap: 0; padding: 4px 16px; }
+.attr { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--linha); }
+.attr:last-child { border-bottom: 0; }
+.attr b { text-align: right; font-weight: 600; }
+.preco-ficha b { font-size: 22px; }

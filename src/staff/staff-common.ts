@@ -40,7 +40,13 @@ export async function clinicFor(db: Db, repo: AvailabilityRepository, staff: Sta
 export function appointmentRows(db: Db, where: string, args: unknown[]) {
   return db.query(
       `SELECT a.id, a.starts_at, a.ends_at, a.status, a.channel, a.price_cents, a.payment_at_clinic, a.notes, a.hold_expires_at,
-              a.professional_id, pr.name AS professional_name, a.checked_in_at, a.service_id, sv.name AS service_name,
+              a.professional_id, pr.name AS professional_name, a.checked_in_at, a.service_id,
+              COALESCE((SELECT string_agg(s2.name || CASE WHEN i.quantity > 1 OR s2.max_qty > 1 THEN ' · ' || i.quantity || ' ' || s2.unit_label ELSE '' END, ' + ' ORDER BY s2.name)
+                          FROM appointment_item i JOIN service s2 ON s2.id = i.service_id WHERE i.appointment_id = a.id AND i.removed_at IS NULL), sv.name) AS service_name,
+              (SELECT json_agg(json_build_object('service_id', i.service_id, 'name', s2.name, 'quantity', i.quantity, 'unit_label', s2.unit_label,
+                                                 'unit_price_cents', i.unit_price_cents, 'total_cents', i.total_cents) ORDER BY s2.name)
+                 FROM appointment_item i JOIN service s2 ON s2.id = i.service_id WHERE i.appointment_id = a.id AND i.removed_at IS NULL) AS items,
+              a.beneficiary_name, a.beneficiary_phone_e164,
               cu.name AS customer_name, cu.phone_e164 AS customer_phone, cu.email AS customer_email,
               st.name AS booked_by, a.created_at,
               (SELECT p.status FROM payment p WHERE p.appointment_id = a.id ORDER BY p.created_at DESC LIMIT 1) AS payment_status,
