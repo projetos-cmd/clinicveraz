@@ -24,3 +24,17 @@ Quando `infra/bootstrap-github-oidc.yaml` mudar: CloudFormation → pilha `clini
 **Atualizar pilha** → **Substituir o modelo existente** → upload do arquivo novo → manter os
 parâmetros → marcar a caixa do IAM → **Enviar**. O papel de publicação não consegue alterar a si
 mesmo, então essa atualização é sempre manual, feita pelo dono da conta.
+
+## Ambientes
+
+| Pilha | Modelo | O que tem |
+| --- | --- | --- |
+| `clinicveraz-staging-base` | `infra/base.yaml` | Repositório de imagens (ECR) |
+| `clinicveraz-staging` | `infra/app.yaml` | Rede, Postgres (RDS t4g.micro), API (ECS Fargate), balanceador |
+
+Publicação: `.github/workflows/deploy-staging.yml` roda sozinho depois que o CI passa na `main`
+(ou à mão em Actions → Deploy staging → Run workflow). Critério de saída: `/v1/health` responde
+`{"status":"ok"}`. Região do staging: Ohio (us-east-2) até a conta liberar São Paulo.
+
+Custo-alvo do staging: ~US$ 45–60/mês (sem NAT Gateway; 1 tarefa Fargate 0,25 vCPU; banco t4g.micro).
+O staging usa só dados fictícios e HTTP sem domínio; HTTPS e domínio entram com a produção.

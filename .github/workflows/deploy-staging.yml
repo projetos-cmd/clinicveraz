@@ -1,0 +1,93 @@
+name: Deploy staging
+# Publica o staging só depois que o CI passou na main. Também pode ser disparado à mão.
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  ENV_NAME: staging
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Base (repositório de imagens)
+        run: |
+          aws cloudformation deploy \
+            --stack-name clinicveraz-${ENV_NAME}-base \
+            --template-file infra/base.yaml \
+            --parameter-overrides Env=${ENV_NAME} \
+            --no-fail-on-empty-changeset
+          echo "REPO_URI=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME}-base \
+            --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)" >> $GITHUB_ENV
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Imagem da API
+        run: |
+          TAG=$(git rev-parse --short=12 HEAD)
+          IMAGE="${REPO_URI}:${TAG}"
+          if aws ecr describe-images --repository-name clinicveraz-api-${ENV_NAME} --image-ids imageTag=${TAG} >/dev/null 2>&1; then
+            echo "Imagem ${TAG} já existe, reaproveitando."
+          else
+            docker build -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          echo "IMAGE=$IMAGE" >> $GITHUB_ENV
+
+      - name: Infraestrutura e API
+        run: |
+          aws cloudformation deploy \
+            --stack-name clinicveraz-${ENV_NAME} \
+            --template-file infra/app.yaml \
+            --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
+          echo "API_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> $GITHUB_ENV
+
+      - name: Critério de saída (health check)
+        run: |
+          for i in $(seq 1 30); do
+            BODY=$(curl -s --max-time 5 "${API_URL}/v1/health" || true)
+            if [ "$BODY" = '{"status":"ok"}' ]; then
+              echo "Staging no ar: ${API_URL}/v1/health -> ${BODY}"
+              echo "### Staging no ar" >> $GITHUB_STEP_SUMMARY
+              echo "${API_URL}/v1/health" >> $GITHUB_STEP_SUMMARY
+              exit 0
+            fi
+            echo "Tentativa $i: ainda não respondeu (${BODY:-sem resposta})"; sleep 10
+          done
+          echo "::error::Staging não respondeu ok em 5 minutos"; exit 1
+
+      - name: Diagnóstico em caso de falha
+        if: failure()
+        run: |
+          aws cloudformation describe-stack-events --stack-name clinicveraz-${ENV_NAME} \
+            --query "StackEvents[?contains(ResourceStatus,'FAILED')].[LogicalResourceId,ResourceStatusReason]" \
+            --output table || true
+          aws logs tail /clinicveraz/${ENV_NAME}/api --since 30m || true

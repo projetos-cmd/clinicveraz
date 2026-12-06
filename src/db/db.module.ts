@@ -3,10 +3,27 @@ import { Pool, PoolClient, QueryResultRow } from 'pg';
 
 export const PG_POOL = Symbol('PG_POOL');
 
+/**
+ * Conexão: DATABASE_URL (local/testes) ou variáveis DB_* (nuvem, senha vinda do
+ * Secrets Manager). DB_SSL=true liga TLS, exigido pelo RDS.
+ */
 export function createPool(): Pool {
+  const max = Number(process.env.DB_POOL_MAX ?? 10);
+  if (process.env.DB_HOST) {
+    return new Pool({
+      host: process.env.DB_HOST,
+      port: Number(process.env.DB_PORT ?? 5432),
+      database: process.env.DB_NAME ?? 'agendamento',
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      // Staging: TLS sem validar a CA. Produção: validar com o bundle de CA do RDS.
+      ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+      max,
+    });
+  }
   return new Pool({
     connectionString: process.env.DATABASE_URL ?? 'postgres://postgres@localhost:5432/agendamento',
-    max: Number(process.env.DB_POOL_MAX ?? 10),
+    max,
   });
 }
 
