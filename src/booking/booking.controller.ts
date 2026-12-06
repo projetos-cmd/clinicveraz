@@ -33,6 +33,8 @@ const AppointmentInput = z.object({
   starts_at: z.string().min(10),
   lead_id: UUID.optional(),
   payment_method: z.enum(['pix', 'credit_card']).default('pix'),
+  /** Versão da política de cancelamento que a cliente aceitou na tela. */
+  cancel_policy_version: z.number().int().positive(),
 });
 
 function requireIdempotencyKey(key?: string): string {
@@ -61,7 +63,7 @@ export class AppointmentController {
   @Post(':id/cancel')
   @HttpCode(HttpStatus.OK)
   cancel(@Customer() me: CustomerClaims, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string } = {}) {
-    return this.booking.cancel(id, { customerId: me.sub }, body?.reason?.slice(0, 500));
+    return this.booking.cancelByCustomer(id, me.sub, body?.reason?.slice(0, 500));
   }
 }
 

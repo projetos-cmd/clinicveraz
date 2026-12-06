@@ -11,6 +11,9 @@ export interface ClinicRow {
   hold_ttl_minutes: number;
   refund_on_cancel: boolean;
   cancel_window_hours: number | null;
+  whatsapp_e164: string | null;
+  cancel_policy_text: string | null;
+  cancel_policy_version: number;
 }
 
 export interface ServiceRow {
@@ -39,7 +42,8 @@ export class AvailabilityRepository {
 
   async clinic(clinicId: string): Promise<ClinicRow | null> {
     const rows = await this.db.query<ClinicRow>(
-      `SELECT id, name, timezone, deposit_pct, hold_ttl_minutes, refund_on_cancel, cancel_window_hours
+      `SELECT id, name, timezone, deposit_pct, hold_ttl_minutes, refund_on_cancel, cancel_window_hours,
+              whatsapp_e164, cancel_policy_text, cancel_policy_version
          FROM clinic WHERE id = $1`,
       [clinicId],
     );

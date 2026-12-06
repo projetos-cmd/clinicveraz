@@ -34,9 +34,11 @@ CODE=$(curl -sf -H "$J" -d "{\"phone_e164\":\"$PHONE\"}" "$API/otp" | jq -r .dem
 TOKEN=$(curl -sf -H "$J" -d "{\"phone_e164\":\"$PHONE\",\"code\":\"$CODE\"}" "$API/otp/verify" | jq -r .access_token)
 AUTH="authorization: Bearer $TOKEN"
 
-step "Reserva provisória"
-BODY=$(jq -nc --argjson s "$SLOT" --arg c "$CLINIC" --arg sv "$SERVICE" --arg l "$LEAD" \
-  '{clinic_id:$c, service_id:$sv, professional_id:$s.professional_id, starts_at:$s.starts_at, lead_id:$l, payment_method:"pix"}')
+step "Reserva provisória (com a política de cancelamento aceita)"
+POLICY=$(curl -sf "$API/clinics/$CLINIC" | jq -r .cancel_policy.version)
+[ "$POLICY" != "null" ] || fail "clínica sem política de cancelamento"
+BODY=$(jq -nc --argjson s "$SLOT" --arg c "$CLINIC" --arg sv "$SERVICE" --arg l "$LEAD" --argjson v "$POLICY" \
+  '{clinic_id:$c, service_id:$sv, professional_id:$s.professional_id, starts_at:$s.starts_at, lead_id:$l, payment_method:"pix", cancel_policy_version:$v}')
 APPT=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-$(date +%s%N)" -d "$BODY" "$API/appointments")
 echo "$APPT" | jq -c '{status, payment: .payment.status, amount: .payment.amount_cents}'
 [ "$(echo "$APPT" | jq -r .status)" = "hold" ] || fail "reserva não ficou em hold"
@@ -48,11 +50,10 @@ if [[ "$QR" == PIX-SIMULADO* ]]; then
   ST=$(curl -sf -H "$J" -d '{"status":"approved"}' "$API/dev/payments/$PAY/simulate" | jq -r .status)
   [ "$ST" = "confirmed" ] || fail "reserva não confirmou ($ST)"
 
-  step "Cancelamento com estorno"
-  R=$(curl -sf -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel")
-  echo "$R" | jq -c '{status: .appointment.status, refund: .refund.status}'
-  [ "$(echo "$R" | jq -r .refund.status)" = "approved" ] || fail "estorno não aprovado"
-  echo "F1 ok (gateway simulado): reservar, pagar, confirmar, cancelar e estornar"
+  step "Reserva paga não se cancela pelo site (vai para o WhatsApp)"
+  CODE=$(curl -s -H "$J" -H "$AUTH" -H "idempotency-key: smoke-cancel-$(date +%s%N)" -d '{"reason":"teste de fumaça"}' "$API/appointments/$ID/cancel" | jq -r .code)
+  [ "$CODE" = "cancel_via_whatsapp" ] || fail "cancelamento pelo site deveria ser recusado ($CODE)"
+  echo "F1 ok (gateway simulado): reservar, pagar, confirmar; cancelamento encaminhado ao WhatsApp"
 else
   step "Mercado Pago (teste): Pix real gerado"
   [[ "$QR" == 000201* ]] || fail "QR Code Pix fora do padrão EMV: ${QR:0:20}"

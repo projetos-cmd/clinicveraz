@@ -103,3 +103,10 @@ input[aria-invalid="true"] { border-color: var(--erro); }
 .marca-rodape img { height: 14px; opacity: .7; }
 .vazio { text-align: center; color: var(--suave); padding: 24px 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* política de cancelamento e contato */
+.politica { background: #fff; border: 1px solid var(--linha); border-left: 4px solid var(--vinho); border-radius: 0; padding: 12px 14px; }
+.politica p { margin: 6px 0 0; font-size: 14px; color: var(--texto); }
+.contato { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.contato .btn { width: auto; padding: 0 18px; height: 44px; }
+a.btn { text-decoration: none; }

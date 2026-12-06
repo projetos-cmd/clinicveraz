@@ -68,6 +68,8 @@ export class ClinicController {
         refund_on_cancel: c.refund_on_cancel,
         cancel_window_hours: c.cancel_window_hours,
       },
+      contact: { whatsapp_e164: c.whatsapp_e164 },
+      cancel_policy: { version: c.cancel_policy_version, text: c.cancel_policy_text, channel: 'whatsapp' },
     };
   }
 
