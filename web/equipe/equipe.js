@@ -1,10 +1,11 @@
-// VERAZ · painel da equipe. Cada papel vê só as áreas que pode usar (o servidor confere de novo em cada pedido).
+import { MARCA } from '../marca.js';
+// Painel da equipe. Cada papel vê só as áreas que pode usar (o servidor confere de novo em cada pedido).
 const API = '/v1';
 const app = document.getElementById('app');
 const mem = {
-  get: (k) => { try { return JSON.parse(localStorage.getItem('veraz-equipe:' + k)); } catch { return null; } },
-  set: (k, v) => { try { localStorage.setItem('veraz-equipe:' + k, JSON.stringify(v)); } catch {} },
-  del: (k) => { try { localStorage.removeItem('veraz-equipe:' + k); } catch {} },
+  get: (k) => { try { return JSON.parse(localStorage.getItem('equipe:' + k)); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem('equipe:' + k, JSON.stringify(v)); } catch {} },
+  del: (k) => { try { localStorage.removeItem('equipe:' + k); } catch {} },
 };
 
 const s = {
@@ -68,7 +69,7 @@ function render() {
   if (!abas.some((a) => a.id === s.aba)) s.aba = abas[0].id;
   app.innerHTML = `<div class="casca">
     <nav class="lateral" aria-label="Áreas">
-      <img src="/brand/veraz-horizontal-negativo.svg" alt="VERAZ">
+      <div class="logo-texto marca-lateral">${MARCA.nome}</div>
       ${abas.map((a) => `<button data-aba="${a.id}" ${a.id === s.aba ? 'aria-current="page"' : ''}>${a.nome}</button>`).join('')}
       <div class="quem">${esc(s.me.name)}<br>${esc(s.me.role_label)}</div>
     </nav>
@@ -79,7 +80,7 @@ function render() {
 // ---------------------------------------------------------------- login
 function telaLogin() {
   return `<div class="login"><form id="f-login" novalidate>
-    <img src="/brand/veraz-horizontal.svg" alt="VERAZ">
+    <div class="logo-texto marca-login">${MARCA.nome}</div>
     <div><h2>Painel da equipe</h2><div class="sub">Entre com seu e-mail e senha.</div></div>
     <label class="campo">E-mail<input type="email" name="email" autocomplete="username" required></label>
     <label class="campo">Senha<input type="password" name="password" autocomplete="current-password" required></label>
@@ -145,7 +146,7 @@ function semana(lista) {
 function fechamentosDoPeriodo() {
   const f = s.ag.resp?.closures || [];
   if (!f.length) return '';
-  return `<div class="cartao" style="border-color:#E9C4C4">${f.map((c) => `<div><b>Fechado</b> ${cap(fmt(c.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))}, ${hora(c.starts_at)}–${hora(c.ends_at)} · ${esc(c.reason)}</div>`).join('')}</div>`;
+  return `<div class="cartao" style="border-color:var(--borda)">${f.map((c) => `<div><b>Fechado</b> ${cap(fmt(c.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))}, ${hora(c.starts_at)}–${hora(c.ends_at)} · ${esc(c.reason)}</div>`).join('')}</div>`;
 }
 
 /** Dia por blocos de chegada: em cada bloco, quem vai chegar e a ordem real de chegada (check-in). */
@@ -486,7 +487,7 @@ function secaoProfissionais() {
   </section>`;
 }
 function formUnidade(u) {
-  const x = u || { name: 'VERAZ ', slug: '', address: '', whatsapp_e164: '', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30, rt_name: '', rt_registry: '', active: true,
+  const x = u || { name: `${MARCA.nome} `, slug: '', address: '', whatsapp_e164: '', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30, rt_name: '', rt_registry: '', active: true,
     hours: [1, 2, 3, 4, 5, 6].flatMap((d) => [{ weekday: d, period: 'manha', start: '10:00', end: '13:00' }, { weekday: d, period: 'tarde', start: '13:00', end: '18:00' }, { weekday: d, period: 'noite', start: '18:00', end: '20:00' }]) };
   const h = (d, p) => x.hours.find((y) => y.weekday === d && y.period === p);
   return `<form id="f-unidade" class="cartao" style="display:grid;gap:14px" novalidate>

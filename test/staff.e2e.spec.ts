@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon';
 /**
  * Painel da equipe, ponta a ponta contra Postgres real: login, papéis, procedimentos, reserva sem pagamento, agenda.
  * Datas reais próximas (terça e quinta que vêm), dentro do alcance de 30 dias da agenda.
@@ -14,8 +15,8 @@ const DB_URL = ADMIN_URL.replace('/postgres?', `/${DB_NAME}?`);
 const CLINIC = '22222222-2222-2222-2222-222222222222';
 const HIALURONICO = '55555555-5555-5555-5555-555555555555';
 const TUE = nextDay(2);
-const THU = nextDay(4);
-const ADMIN_EMAIL = 'admin@veraz.test';
+const THU = DateTime.fromISO(TUE).plus({ days: 2 }).toISODate()!; // quinta da mesma semana
+const ADMIN_EMAIL = 'admin@radiance.test';
 const ADMIN_PW = 'senha-forte-do-admin';
 
 let app: { close(): Promise<void>; getHttpServer(): any; listen(p: number): Promise<unknown> };
@@ -72,7 +73,7 @@ afterAll(async () => {
 describe('Painel da equipe', () => {
   it('login do administrador e acesso a todas as áreas', async () => {
     expect((await call('POST', '/staff/login', { email: ADMIN_EMAIL, password: 'errada-errada' })).status).toBe(401);
-    const r = await call('POST', '/staff/login', { email: 'ADMIN@veraz.test', password: ADMIN_PW });
+    const r = await call('POST', '/staff/login', { email: 'ADMIN@radiance.test', password: ADMIN_PW });
     expect(r.status).toBe(200);
     expect(r.body.user).toMatchObject({ role: 'admin', permissions: ['catalogo', 'reservar', 'agenda', 'operar_agenda', 'equipe', 'unidades', 'fechamentos', 'remover_item', 'profissionais'] });
     expect(r.body.user.clinics[0].id).toBe(CLINIC);
@@ -80,14 +81,14 @@ describe('Painel da equipe', () => {
   });
 
   it('administrador cadastra a equipe com papéis', async () => {
-    const weak = await call('POST', '/staff/users', { name: 'X', email: 'x@veraz.test', role: 'vendedor', password: 'curta' }, admin);
+    const weak = await call('POST', '/staff/users', { name: 'X', email: 'x@radiance.test', role: 'vendedor', password: 'curta' }, admin);
     expect(weak.status).toBe(400);
-    const l = await call('POST', '/staff/users', { name: 'Luciana', email: 'luciana@veraz.test', role: 'vendedor', password: 'luciana-123456' }, admin);
+    const l = await call('POST', '/staff/users', { name: 'Luciana', email: 'luciana@radiance.test', role: 'vendedor', password: 'luciana-123456' }, admin);
     expect(l.status).toBe(201);
-    expect((await call('POST', '/staff/users', { name: 'Outra', email: 'LUCIANA@veraz.test', role: 'vendedor', password: 'luciana-123456' }, admin)).status).toBe(409);
-    expect((await call('POST', '/staff/users', { name: 'Recepção', email: 'recepcao@veraz.test', role: 'recepcao', password: 'recepcao-123456' }, admin)).status).toBe(201);
-    luciana = await login('luciana@veraz.test', 'luciana-123456');
-    recepcao = await login('recepcao@veraz.test', 'recepcao-123456');
+    expect((await call('POST', '/staff/users', { name: 'Outra', email: 'LUCIANA@radiance.test', role: 'vendedor', password: 'luciana-123456' }, admin)).status).toBe(409);
+    expect((await call('POST', '/staff/users', { name: 'Recepção', email: 'recepcao@radiance.test', role: 'recepcao', password: 'recepcao-123456' }, admin)).status).toBe(201);
+    luciana = await login('luciana@radiance.test', 'luciana-123456');
+    recepcao = await login('recepcao@radiance.test', 'recepcao-123456');
     expect((await call('GET', '/staff/users', undefined, admin)).body.data).toHaveLength(3);
   });
 
@@ -97,6 +98,7 @@ describe('Painel da equipe', () => {
     expect((await call('GET', '/staff/users', undefined, luciana)).status).toBe(403);
     expect((await call('GET', '/staff/users', undefined, recepcao)).status).toBe(403);
     expect((await call('GET', `/staff/agenda?from=${TUE}&to=${THU}`, undefined, recepcao)).status).toBe(200);
+    expect((await call('GET', `/staff/agenda?from=${THU}&to=${TUE}`, undefined, recepcao)).status).toBe(400); // período invertido
     expect((await call('GET', '/staff/me')).status).toBe(401);
   });
 
@@ -135,7 +137,7 @@ describe('Painel da equipe', () => {
   });
 
   it('ficha do procedimento: atributos aparecem no site e são iguais em todas as unidades', async () => {
-    const u = await call('POST', '/staff/units', { name: 'VERAZ Ficha', slug: 'ficha-teste', whatsapp_e164: '+5511900002222', hours: [{ weekday: 1, period: 'manha', start: '10:00', end: '12:00' }] }, admin);
+    const u = await call('POST', '/staff/units', { name: 'Radiance Ficha', slug: 'ficha-teste', whatsapp_e164: '+5511900002222', hours: [{ weekday: 1, period: 'manha', start: '10:00', end: '12:00' }] }, admin);
     const base = { name: 'Bioestimulador', category: 'pele', duration_min: 40, bookable_online: true };
     const a = await call('POST', '/staff/services', { ...base, price_cents: 50000 }, admin);
     const b = await call('POST', `/staff/services?clinic_id=${u.body.id}`, { ...base, price_cents: 70000 }, admin);
@@ -193,7 +195,7 @@ describe('Painel da equipe', () => {
   it('recepção: agenda por blocos, check-in marca a chegada, conclusão e cancelamento', async () => {
     const ag = await call('GET', `/staff/agenda?from=${TUE}&to=${THU}`, undefined, recepcao);
     expect(ag.status).toBe(200);
-    expect(ag.body.clinic).toMatchObject({ name: 'VERAZ Penha', block_minutes: 15, unit_capacity_per_block: 2 });
+    expect(ag.body.clinic).toMatchObject({ name: 'Radiance Penha', block_minutes: 15, unit_capacity_per_block: 2 });
     expect(ag.body.hours.length).toBe(18);
     expect(ag.body.data.find((a: any) => a.id === bookingId)).toMatchObject({ customer_phone: '+5511966660001', service_name: 'Ácido hialurônico · 1 ml', checked_in_at: null });
 
@@ -218,7 +220,7 @@ describe('Painel da equipe', () => {
     expect(units.body.data).toEqual([expect.objectContaining({ id: CLINIC, slug: 'penha', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30 })]);
     expect(units.body.data[0].hours.length).toBe(18);
 
-    const novo = { name: 'VERAZ Tatuapé', slug: 'tatuape', whatsapp_e164: '+5511900001111', address: 'Rua Teste, 1', hours: [{ weekday: 1, period: 'manha', start: '09:00', end: '12:00' }] };
+    const novo = { name: 'Radiance Tatuapé', slug: 'tatuape', whatsapp_e164: '+5511900001111', address: 'Rua Teste, 1', hours: [{ weekday: 1, period: 'manha', start: '09:00', end: '12:00' }] };
     expect((await call('POST', '/staff/units', novo, recepcao)).status).toBe(403);
     const c = await call('POST', '/staff/units', novo, admin);
     expect(c.status).toBe(201);
@@ -250,14 +252,14 @@ describe('Painel da equipe', () => {
     const users = (await call('GET', '/staff/users', undefined, admin)).body.data;
     const me = users.find((u: any) => u.role === 'admin');
     expect((await call('PATCH', `/staff/users/${me.id}`, { active: false }, admin)).status).toBe(409);
-    const lu = users.find((u: any) => u.email === 'luciana@veraz.test');
+    const lu = users.find((u: any) => u.email === 'luciana@radiance.test');
     expect((await call('PATCH', `/staff/users/${lu.id}`, { active: false }, admin)).body.active).toBe(false);
     expect((await call('GET', '/staff/me', undefined, luciana)).status).toBe(401);
   });
 
   it('bloqueia depois de 5 senhas erradas', async () => {
-    for (let i = 0; i < 5; i++) expect((await call('POST', '/staff/login', { email: 'recepcao@veraz.test', password: 'errada-' + i })).status).toBe(401);
-    expect((await call('POST', '/staff/login', { email: 'recepcao@veraz.test', password: 'recepcao-123456' })).status).toBe(429);
+    for (let i = 0; i < 5; i++) expect((await call('POST', '/staff/login', { email: 'recepcao@radiance.test', password: 'errada-' + i })).status).toBe(401);
+    expect((await call('POST', '/staff/login', { email: 'recepcao@radiance.test', password: 'recepcao-123456' })).status).toBe(429);
   });
 
   it('troca de senha pela própria pessoa', async () => {

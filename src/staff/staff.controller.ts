@@ -372,6 +372,7 @@ export class StaffAgendaController {
     const clinic = await clinicFor(this.db, this.repo, u, p.clinic_id);
     const lo = DateTime.fromISO(p.from, { zone: clinic.timezone }).startOf('day');
     const hi = DateTime.fromISO(p.to, { zone: clinic.timezone }).plus({ days: 1 }).startOf('day');
+    if (hi <= lo) throw badRequest('A data final precisa ser igual ou depois da inicial');
     if (hi.diff(lo, 'days').days > 42) throw badRequest('Período máximo de 6 semanas');
     const [hours, closures, data] = await Promise.all([
       this.repo.hours(clinic.id),

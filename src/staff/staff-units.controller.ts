@@ -166,6 +166,7 @@ export class StaffUnitsController {
     const p = parse(z.object({ from: DAY, to: DAY }), q);
     const lo = DateTime.fromISO(p.from, { zone: unit.timezone }).startOf('day').toJSDate();
     const hi = DateTime.fromISO(p.to, { zone: unit.timezone }).plus({ days: 1 }).startOf('day').toJSDate();
+    if (hi <= lo) throw badRequest('A data final precisa ser igual ou depois da inicial');
     return {
       data: await this.db.query(
         `SELECT cc.id, lower(cc.during) AS starts_at, upper(cc.during) AS ends_at, cc.reason, su.name AS by, cc.created_at

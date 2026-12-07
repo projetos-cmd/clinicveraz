@@ -135,7 +135,7 @@ describe('API v1 — catálogo e disponibilidade', () => {
 
   it('GET /units lista a unidade Penha e resolve pelo endereço curto', async () => {
     const r = await get('/units');
-    expect(r.body.data).toEqual([expect.objectContaining({ id: CLINIC, slug: 'penha', name: 'VERAZ Penha' })]);
+    expect(r.body.data).toEqual([expect.objectContaining({ id: CLINIC, slug: 'penha', name: 'Radiance Penha' })]);
     const u = await get('/units/penha');
     expect(u.body).toMatchObject({ id: CLINIC, slug: 'penha', policy: { block_minutes: 15, min_lead_minutes: 60, booking_horizon_days: 30 } });
     expect(u.body.policy.arrival_note).toContain('ordem de chegada');
@@ -169,9 +169,13 @@ describe('Site da cliente', () => {
     const root = base.replace(/\/v1$/, '');
     const home = await fetch(root + '/');
     expect(home.status).toBe(200);
-    expect(await home.text()).toContain('/app.js');
+    const html = await home.text();
+    expect(html).toContain('/app.js');
+    expect(html).toContain('Radiance');
+    expect(html).not.toMatch(/veraz/i);
     expect((await fetch(root + '/app.js')).status).toBe(200);
-    const logo = await fetch(root + '/brand/veraz-horizontal.svg');
+    expect(await (await fetch(root + '/marca.js')).text()).toContain("nome: 'Radiance'");
+    const logo = await fetch(root + '/brand/marca-icone.svg');
     expect(logo.status).toBe(200);
     expect(logo.headers.get('content-type')).toContain('svg');
     expect((await fetch(root + '/v1/health')).status).toBe(200);

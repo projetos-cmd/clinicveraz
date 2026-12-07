@@ -87,7 +87,7 @@ paths:
                       properties:
                         id: { type: string, format: uuid }
                         slug: { type: string, example: penha }
-                        name: { type: string, example: VERAZ Penha }
+                        name: { type: string, example: Radiance Penha }
                         address: { type: ['string', 'null'] }
 
   /units/{slug}:

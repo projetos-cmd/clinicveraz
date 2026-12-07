@@ -1,4 +1,4 @@
--- Seed de desenvolvimento (VERAZ, pagamento integral): 1 clínica, 2 profissionais, ácido hialurônico 1 ml.
+-- Seed de desenvolvimento (Radiance, pagamento integral): 1 clínica, 2 profissionais, ácido hialurônico 1 ml.
 -- Preço é PLACEHOLDER (pendência aberta: definir preço real).
 BEGIN;
 
@@ -6,7 +6,7 @@ INSERT INTO organization (id, name) VALUES
   ('11111111-1111-1111-1111-111111111111', 'Grupo (dev)');
 
 INSERT INTO clinic (id, organization_id, name, deposit_pct, hold_ttl_minutes, external_system) VALUES
-  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'VERAZ Penha', 100, 30, 'clinicorp');
+  ('22222222-2222-2222-2222-222222222222', '11111111-1111-1111-1111-111111111111', 'Radiance Penha', 100, 30, 'clinicorp');
 
 -- Unidade Penha: segunda a sábado, manhã 10h–13h, tarde 13h–18h, noite 18h–20h; blocos de 15 min.
 UPDATE clinic SET slug = 'penha' WHERE id = '22222222-2222-2222-2222-222222222222';
