@@ -1,4 +1,4 @@
-import { Body, Controller, Headers, HttpCode, HttpStatus, Inject, Module, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Headers, HttpCode, HttpStatus, Inject, Logger, Module, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { randomInt } from 'crypto';
 import { z } from 'zod';
 import { hmacHex, issueCustomerToken } from '../common/auth';
@@ -20,7 +20,9 @@ const LeadInput = z.object({
   utm: z.record(z.string(), z.string()).optional(),
 });
 
-const OtpSend = z.object({ phone_e164: PHONE, channel: z.enum(['whatsapp', 'sms']).default('whatsapp') });
+// Só celular brasileiro: evita custo de SMS para números estrangeiros ou fixos (fraude de envio em massa).
+const CELULAR_BR = z.string().regex(/^\+55[1-9][0-9]9[0-9]{8}$/, 'celular brasileiro com DDD, no formato +5511999990000');
+const OtpSend = z.object({ phone_e164: CELULAR_BR, channel: z.enum(['whatsapp', 'sms']).default('sms') });
 const OtpVerify = z.object({ phone_e164: PHONE, code: z.string().regex(/^[0-9]{6}$/) });
 
 const OTP_TTL_MIN = 10;
@@ -38,6 +40,7 @@ const demoMode = () => process.env.APP_ENV !== 'production' && process.env.OTP_D
 
 @Controller()
 export class IdentityController {
+  private readonly log = new Logger('Identity');
   constructor(
     private readonly db: Db,
     @Inject(MESSAGING) private readonly messaging: MessagingProvider,
@@ -108,8 +111,17 @@ export class IdentityController {
       `INSERT INTO otp_code (phone_e164, code_hash, channel, expires_at) VALUES ($1, $2, $3, now() + ($4 || ' minutes')::interval)`,
       [input.phone_e164, hmacHex(`${input.phone_e164}:${code}`), input.channel, OTP_TTL_MIN],
     );
-    await this.messaging.sendOtp(input.phone_e164, code, input.channel);
-    return demoMode() && this.messaging instanceof FakeMessagingProvider ? { sent: true, demo_code: code } : { sent: true };
+    let channel: string;
+    try {
+      channel = await this.messaging.sendOtp(input.phone_e164, code, input.channel);
+    } catch (e) {
+      // Não deixa um código que nunca chegou contando no limite por hora.
+      await this.db.query(`DELETE FROM otp_code WHERE phone_e164 = $1 AND code_hash = $2`, [input.phone_e164, hmacHex(`${input.phone_e164}:${code}`)]);
+      this.log.error(`Falha ao enviar código: ${(e as Error).message}`);
+      throw new ProblemException(HttpStatus.BAD_GATEWAY, 'otp_send_failed', 'Não conseguimos enviar o código agora. Tente de novo em instantes.');
+    }
+    const demo = demoMode() && this.messaging instanceof FakeMessagingProvider;
+    return demo ? { sent: true, channel, demo_code: code } : { sent: true, channel };
   }
 
   @Post('otp/verify')

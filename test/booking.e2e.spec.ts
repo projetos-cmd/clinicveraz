@@ -89,6 +89,9 @@ describe('F1 — identificação', () => {
 
   it('código errado é recusado e não emite token', async () => {
     await call('POST', `/clinics/${CLINIC}/leads`, { name: 'Ana Teste', phone_e164: '+5511900000010', consents: ['service'], terms_version: 'v1' });
+    // só celular brasileiro recebe código (fixo e estrangeiro custariam SMS e abrem fraude)
+    expect((await call('POST', '/otp', { phone_e164: '+5511330000010' })).status).toBe(400);
+    expect((await call('POST', '/otp', { phone_e164: '+14155550100' })).status).toBe(400);
     await call('POST', '/otp', { phone_e164: '+5511900000010' });
     const r = await call('POST', '/otp/verify', { phone_e164: '+5511900000010', code: '000000' });
     expect(r.status).toBe(401);

@@ -32,10 +32,27 @@ Parameters:
     Type: String
     Default: projetos@stageag.com
     Description: E-mail do primeiro administrador do painel da equipe.
+  MessagingProvider:
+    Type: String
+    AllowedValues: [fake, aws_sms]
+    Default: fake
+    Description: Envio do código de verificação (fake = simulado, código na tela; aws_sms = SMS real).
+  SmsOrigination:
+    Type: String
+    Default: ""
+    Description: Remetente do SMS (sender ID ou número). Vazio = a AWS escolhe.
+  SmsMaxPrice:
+    Type: String
+    Default: ""
+    Description: Teto de preço por SMS em USD (vazio = sem teto por mensagem; o limite mensal fica no console).
+  BrandName:
+    Type: String
+    Default: Radiance
 
 Conditions:
   IsProd: !Equals [!Ref Env, production]
   HasMp: !Not [!Equals [!Ref MpAccessTokenSecretArn, ""]]
+  HasSms: !Equals [!Ref MessagingProvider, aws_sms]
 
 Resources:
   # ---------------------------------------------------------------- Rede
@@ -209,6 +226,17 @@ Resources:
           - Effect: Allow
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
+      Policies:
+        - !If
+          - HasSms
+          - PolicyName: send-otp-sms
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: sms-voice:SendTextMessage
+                  Resource: "*"
+          - !Ref AWS::NoValue
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -234,11 +262,15 @@ Resources:
             - { Name: DB_USER, Value: app_admin }
             - { Name: DB_SSL, Value: "true" }
             - { Name: APP_ENV, Value: !Ref Env }
-            # Staging: dados de demonstracao e codigo OTP visivel (sem WhatsApp ainda).
+            # Staging: dados de demonstracao; codigo OTP na tela enquanto MessagingProvider=fake.
             - { Name: SEED_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
             - { Name: ADMIN_EMAIL, Value: !Ref AdminEmail }
+            - { Name: MESSAGING_PROVIDER, Value: !Ref MessagingProvider }
+            - { Name: SMS_ORIGINATION, Value: !Ref SmsOrigination }
+            - { Name: SMS_MAX_PRICE, Value: !Ref SmsMaxPrice }
+            - { Name: BRAND_NAME, Value: !Ref BrandName }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"

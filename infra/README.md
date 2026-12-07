@@ -38,3 +38,16 @@ Publicação: `.github/workflows/deploy-staging.yml` roda sozinho depois que o C
 
 Custo-alvo do staging: ~US$ 45–60/mês (sem NAT Gateway; 1 tarefa Fargate 0,25 vCPU; banco t4g.micro).
 O staging usa só dados fictícios e HTTP sem domínio; HTTPS e domínio entram com a produção.
+
+## Código de verificação por SMS
+
+O app manda o código de 6 dígitos por SMS pela AWS End User Messaging (sms-voice v2), com o papel da tarefa no ECS: sem chave no código.
+Liga-se com o parâmetro `MessagingProvider=aws_sms` na pilha `clinicveraz-<env>`; com `fake` (padrão no staging) o código aparece na tela.
+
+Antes de ligar, no console da AWS, na região da pilha (`us-east-2` staging; `sa-east-1` produção):
+1. **Sandbox**: conta nova só manda SMS para até 10 números verificados. Para testar, verifique o seu celular em
+   End User Messaging → SMS → Destinos verificados. Para produção, peça *SMS Production Access* (Service Quotas / Support).
+2. **Limite de gasto mensal**: o padrão é US$ 1,00. Peça um teto compatível com o volume (Support → Service limit increase).
+3. Opcional: `SmsMaxPrice` (USD por mensagem) e `SmsOrigination` (remetente registrado).
+
+O endpoint `/v1/otp` só aceita celular brasileiro (+55, DDD, 9 dígitos) e no máximo 5 códigos por número por hora.

@@ -15,6 +15,7 @@ export type ProblemCode =
   | 'outside_cancel_window'
   | 'otp_invalid'
   | 'rate_limited'
+  | 'otp_send_failed'
   | 'payer_email_required'
   | 'payment_method_unavailable'
   | 'payment_gateway_error'
