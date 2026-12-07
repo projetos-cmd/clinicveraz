@@ -1,14 +1,14 @@
 {
-  "name": "VERAZ · Agendar",
-  "short_name": "VERAZ",
+  "name": "Radiance · Agendar",
+  "short_name": "Radiance",
   "lang": "pt-BR",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFF1EE",
   "theme_color": "#B0305A",
   "icons": [
-    { "src": "/brand/veraz-icone-180.png", "sizes": "180x180", "type": "image/png" },
-    { "src": "/brand/veraz-icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/brand/veraz-icone-app.svg", "sizes": "any", "type": "image/svg+xml" }
+    { "src": "/brand/marca-icone-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/brand/marca-icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/brand/marca-icone.svg", "sizes": "any", "type": "image/svg+xml" }
   ]
 }

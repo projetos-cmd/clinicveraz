@@ -108,8 +108,6 @@ const ServiceInput = z.object({
   price_cents: z.number().int().min(0).max(100_000_00),
   bookable_online: z.boolean().default(false),
   requires_anamnesis: z.boolean().default(true),
-  needs_room: z.boolean().default(false),
-  professional_ids: z.array(UUID).default([]),
   capacity_per_block: z.number().int().min(1).max(50).default(3),
   unit_label: z.enum(['ml']).default('ml'),
   min_qty: z.number().int().min(1).max(20).default(1),
@@ -147,8 +145,6 @@ export class StaffCatalogController {
       `SELECT s.id, s.name, s.category, s.duration_min, s.buffer_before_min, s.buffer_after_min, s.price_cents,
               s.bookable_online, s.requires_anamnesis, s.capacity_per_block, s.unit_label, s.min_qty, s.max_qty, s.short_benefit, s.objectives,
               s.info_session, s.info_result, s.info_recovery, s.info_comfort,
-              EXISTS (SELECT 1 FROM service_resource_requirement r WHERE r.service_id = s.id AND r.resource_type = 'room') AS needs_room,
-              COALESCE((SELECT array_agg(sp.professional_id ORDER BY sp.professional_id) FROM service_professional sp WHERE sp.service_id = s.id), '{}') AS professional_ids,
               s.updated_at
          FROM service s WHERE s.clinic_id = $1 AND s.archived_at IS NULL AND ($2::uuid IS NULL OR s.id = $2) ORDER BY s.name`,
       [clinicId, id ?? null],
@@ -174,17 +170,6 @@ export class StaffCatalogController {
     return { data: await this.list(clinic.id) };
   }
 
-  private async writeLinks(c: PoolClient, clinicId: string, serviceId: string, b: z.infer<typeof ServiceInput>) {
-    if (b.professional_ids.length) {
-      const ok = await c.query(`SELECT professional_id FROM clinic_professional WHERE clinic_id = $1 AND professional_id = ANY($2::uuid[])`, [clinicId, b.professional_ids]);
-      if (ok.rowCount !== new Set(b.professional_ids).size) throw badRequest('Profissional não pertence a esta clínica');
-    }
-    await c.query(`DELETE FROM service_professional WHERE service_id = $1`, [serviceId]);
-    for (const p of new Set(b.professional_ids)) await c.query(`INSERT INTO service_professional (service_id, professional_id) VALUES ($1, $2)`, [serviceId, p]);
-    await c.query(`DELETE FROM service_resource_requirement WHERE service_id = $1 AND resource_type = 'room'`, [serviceId]);
-    if (b.needs_room) await c.query(`INSERT INTO service_resource_requirement (service_id, resource_type, quantity) VALUES ($1, 'room', 1)`, [serviceId]);
-  }
-
   @Post('services')
   async create(@Staff() u: StaffUser, @Body() body: unknown, @Query('clinic_id') clinicId?: string) {
     const b = parse(ServiceInput, body);
@@ -199,7 +184,6 @@ export class StaffCatalogController {
            b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
         )
       ).rows[0];
-      await this.writeLinks(c, clinic.id, s.id, b);
       await syncFicha(c, s.id, b);
       await audit(c, u, 'create_service', 'service', s.id, null, b);
       return s.id;
@@ -221,7 +205,6 @@ export class StaffCatalogController {
         [id, b.name, b.category, b.duration_min, b.buffer_before_min, b.buffer_after_min, b.price_cents, b.bookable_online, b.requires_anamnesis, b.capacity_per_block,
          b.unit_label, b.min_qty, b.max_qty, b.short_benefit ?? null, b.objectives, ...info(b)],
       );
-      await this.writeLinks(c, clinic.id, id, b);
       await syncFicha(c, id, b);
       await audit(c, u, 'update_service', 'service', id, before, b);
     });
@@ -389,6 +372,7 @@ export class StaffAgendaController {
     const clinic = await clinicFor(this.db, this.repo, u, p.clinic_id);
     const lo = DateTime.fromISO(p.from, { zone: clinic.timezone }).startOf('day');
     const hi = DateTime.fromISO(p.to, { zone: clinic.timezone }).plus({ days: 1 }).startOf('day');
+    if (hi <= lo) throw badRequest('A data final precisa ser igual ou depois da inicial');
     if (hi.diff(lo, 'days').days > 42) throw badRequest('Período máximo de 6 semanas');
     const [hours, closures, data] = await Promise.all([
       this.repo.hours(clinic.id),

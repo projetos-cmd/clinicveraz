@@ -1,0 +1,22 @@
+/*
+ * Identidade PROVISÓRIA da Radiance (sem material de marca ainda).
+ * Paleta neutra e fontes de sistema. Quando a marca chegar, só este arquivo,
+ * os ícones desta pasta e web/marca.js mudam.
+ */
+:root {
+  --destaque: #2F2A28;    /* capa e cabeçalho */
+  --claro: #FAF7F2;       /* fundo de leitura */
+  --acao: #1F1B19;        /* botão de agendar, decisões */
+  --texto: #221E1C;
+  --suave: #6B635E;
+  --linha: #E6DFD8;
+  --borda: #D6CDC4;       /* campos e cartões clicáveis */
+  --selecionado: #EFE8DF;
+  --fundo: #F6F2EC;
+  --branco: #fff;
+  --ok: #1F6B45;
+  --erro: #9B1C1C;
+  --titulo: Georgia, 'Times New Roman', serif;
+  --corpo: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+}
+.logo-texto { font-family: var(--titulo); font-weight: 400; letter-spacing: .02em; line-height: 1; }

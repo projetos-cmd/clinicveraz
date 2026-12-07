@@ -1,4 +1,5 @@
-// VERAZ · site de agendamento (F2, primeira versão). Sem framework: telas simples, rápidas no celular.
+import { MARCA } from './marca.js';
+// Site de agendamento (F2, primeira versão). Sem framework: telas simples, rápidas no celular.
 const API = '/v1';
 const params = new URLSearchParams(location.search);
 // Unidade: pelo endereço (/penha), por ?u=, pela última escolhida ou, havendo uma só, automática.
@@ -8,9 +9,9 @@ const TZ = 'America/Sao_Paulo';
 const app = document.getElementById('app');
 
 const store = {
-  get(k) { try { return JSON.parse(sessionStorage.getItem('veraz:' + k)); } catch { return null; } },
-  set(k, v) { try { sessionStorage.setItem('veraz:' + k, JSON.stringify(v)); } catch {} },
-  del(k) { try { sessionStorage.removeItem('veraz:' + k); } catch {} },
+  get(k) { try { return JSON.parse(sessionStorage.getItem('agenda:' + k)); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem('agenda:' + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { sessionStorage.removeItem('agenda:' + k); } catch {} },
 };
 
 const s = {
@@ -33,12 +34,12 @@ const telE164 = (t) => { const d = soDigitos(t); return d.length === 11 ? '+55' 
 const mascaraTel = (t) => { const d = soDigitos(t).slice(0, 11); if (d.length <= 2) return d; if (d.length <= 7) return `(${d.slice(0, 2)}) ${d.slice(2)}`; return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`; };
 const waLink = (texto) => { const n = (s.clinica?.contact?.whatsapp_e164 || '').replace(/\D/g, ''); return n ? `https://wa.me/${n}?text=${encodeURIComponent(texto)}` : null; };
 const telClinica = () => { const d = (s.clinica?.contact?.whatsapp_e164 || '').replace(/^\+55/, ''); return d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}` : ''; };
-const msgReserva = (r) => `Olá! Preciso falar sobre minha reserva na ${s.clinica?.name || 'VERAZ'}: ${itensReserva(r) || 'procedimento'}, ${dataLonga(r.starts_at)}, chegada às ${hora(r.starts_at)} (código ${r.id.slice(0, 8)}).`;
+const msgReserva = (r) => `Olá! Preciso falar sobre minha reserva na ${s.clinica?.name || MARCA.nome}: ${itensReserva(r) || 'procedimento'}, ${dataLonga(r.starts_at)}, chegada às ${hora(r.starts_at)} (código ${r.id.slice(0, 8)}).`;
 const politicaHtml = () => s.clinica?.cancel_policy?.text ? `<div class="politica"><div class="rotulo">Cancelamento e remarcação</div><p>${esc(s.clinica.cancel_policy.text)}</p></div>` : '';
 const botaoWa = (texto, rotulo, classe = 'btn sec') => { const l = waLink(texto); return l ? `<a class="${classe}" href="${l}" target="_blank" rel="noopener">${rotulo}</a>` : ''; };
 const memo = {
-  get(k) { try { return JSON.parse(localStorage.getItem('veraz:' + k)); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem('veraz:' + k, JSON.stringify(v)); } catch {} },
+  get(k) { try { return JSON.parse(localStorage.getItem('agenda:' + k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('agenda:' + k, JSON.stringify(v)); } catch {} },
 };
 const PERIODOS = [['manha', 'Manhã', '10h às 13h'], ['tarde', 'Tarde', '13h às 18h'], ['noite', 'Noite', '18h às 20h']];
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -57,7 +58,7 @@ async function api(path, { method = 'GET', body, headers = {} } = {}) {
   return data;
 }
 
-const LOGO_NEG = '<img class="logo" src="/brand/veraz-horizontal-negativo.svg" alt="VERAZ">';
+const LOGO_NEG = `<div class="logo logo-texto">${MARCA.nome}</div>`;
 const VOLTAR = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
 
 function topo(passo, titulo, voltarPara) {
@@ -92,7 +93,7 @@ const telas = {
           <div><div class="det">${esc(CATEGORIAS[v.category] || cap(v.category || ''))}</div><div class="nome">${esc(v.name)}</div>${v.short_benefit ? `<div class="det">${esc(v.short_benefit)}</div>` : ''}</div>
           <div class="preco">${brl(v.price_cents)}${v.max_qty > 1 || v.unit_label === 'ml' ? `<small> por ${esc(v.unit_label)}</small>` : ''}<span class="add">${na ? 'Na sacola' : 'Ver detalhes'}</span></div></button>`; }).join('')
       : `<p class="vazio">${s.erro ? '' : 'Carregando procedimentos…'}</p>`;
-    return `<section class="capa">${LOGO_NEG}<h1>Realce o que é seu.</h1><p>Preço na vitrine, critério na mão.</p></section>
+    return `<section class="capa">${LOGO_NEG}<h1>${MARCA.capaTitulo}</h1><p>${MARCA.capaFrase}</p></section>
     ${faixaUnidade()}
     <main>
       ${s.sacola.length ? `<button class="atalho" data-ir="sacola">Sacola: <b>${s.sacola.length} procedimento${s.sacola.length > 1 ? 's' : ''} · ${brl(totalSacola())}</b> · ver</button>` : ''}
@@ -101,8 +102,8 @@ const telas = {
       ${erroHtml()}
       <div class="cartao"><h2 style="font-size:17px;margin-bottom:10px">Como funciona</h2>
         <ol class="passos"><li>Monte sua sacola e escolha o horário de chegada.</li><li>Confirme seu WhatsApp com um código.</li><li>Pague no Pix e a vaga é sua. Precisa remarcar? Nossa equipe resolve pelo WhatsApp.</li></ol></div>
-      ${s.clinica?.contact?.whatsapp_e164 ? `<div class="cartao contato"><div><div style="font-weight:600">Dúvidas antes de agendar?</div><div class="sub">Fale com a nossa equipe no WhatsApp ${esc(telClinica())}</div></div>${botaoWa('Olá! Quero saber mais sobre os procedimentos da VERAZ.', 'Chamar')}</div>` : ''}
-      <div class="marca-rodape"><img src="/brand/veraz-nome.svg" alt="VERAZ"></div>
+      ${s.clinica?.contact?.whatsapp_e164 ? `<div class="cartao contato"><div><div style="font-weight:600">Dúvidas antes de agendar?</div><div class="sub">Fale com a nossa equipe no WhatsApp ${esc(telClinica())}</div></div>${botaoWa(MARCA.waDuvida, 'Chamar')}</div>` : ''}
+      <div class="marca-rodape logo-texto">${MARCA.nome}</div>
     </main>`;
   },
 

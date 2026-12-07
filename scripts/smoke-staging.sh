@@ -12,8 +12,8 @@ step() { echo "== $*"; }
 fail() { echo "::error::$*"; exit 1; }
 
 step "Site da cliente no ar"
-curl -sf "${API_URL}/" | grep -q "VERAZ" || fail "site não respondeu"
-curl -sf -o /dev/null "${API_URL}/brand/veraz-horizontal.svg" || fail "logo não respondeu"
+curl -sf "${API_URL}/" | grep -q "Radiance" || fail "site não respondeu"
+curl -sf -o /dev/null "${API_URL}/brand/marca-icone.svg" || fail "ícone da marca não respondeu"
 
 curl -sf "${API_URL}/equipe/" | grep -q "Painel da equipe" || fail "painel da equipe não respondeu"
 [ "$(curl -s -o /dev/null -w "%{http_code}" "$API/staff/me")" = "401" ] || fail "painel aberto sem login"

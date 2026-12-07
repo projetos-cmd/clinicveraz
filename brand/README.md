@@ -1,16 +1,12 @@
-# Marca VERAZ (Brandbook v1, nov/2026)
+# Marca Radiance (provisória)
 
-Vetores extraídos do próprio `VERAZ_Brandbook_v1.pdf` (página 08, Assinaturas): mesma geometria do manual, sem redesenho.
-Quando a pasta `VERAZ_enxoval/01_Logos` chegar, os arquivos oficiais substituem estes.
+Ainda não há material de marca. Tudo o que é marca fica em três lugares, para a troca ser rápida quando o material chegar:
 
-| Arquivo | Uso |
+| Arquivo | O que é |
 |---|---|
-| `veraz-horizontal.svg` / `-negativo` | principal: cabeçalho do site, e-mails |
-| `veraz-simbolo.svg` / `-negativo` | avatar, ícone, quando o nome já apareceu (mín. 32 px) |
-| `veraz-nome.svg` / `-negativo` | rodapés, onde o símbolo não cabe |
-| `veraz-icone-app.svg`, `veraz-icone-{32,180,512}.png` | ícone do app (PWA) e favicon, como o avatar do Instagram |
-| `veraz-cores.css` | cores 60/30/10, peles de apoio e fontes |
+| `web/marca.js` | nome, frases da capa, descrição da página, mensagem padrão do WhatsApp |
+| `brand/marca.css` | cores e fontes (paleta neutra provisória) |
+| `brand/marca-icone.svg`, `brand/marca-icone-{32,180,512}.png` | ícone do app e favicon (monograma "R" provisório) |
 
-Regras que o código segue: framboesa = território, creme = informação, vinho = decisão (botão de agendar e o ponto do V).
-Títulos em Sora, texto em Figtree, no máximo dois pesos por tela. O nome VERAZ nunca é digitado: sempre o arquivo.
-Abaixo de 32 px o manual pede a versão micro (traço mais grosso), que só existe no enxoval.
+Enquanto não houver logo, o nome aparece como texto (`.logo-texto`).
+Nomes técnicos internos (repositório `clinicveraz`, pilhas e recursos da AWS) continuam como estão: renomear recriaria o banco.

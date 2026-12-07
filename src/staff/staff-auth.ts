@@ -20,6 +20,7 @@ export const PERMISSIONS = {
   unidades: ['admin'], // criar, editar, arquivar unidade
   fechamentos: ['admin', 'gerente'], // fechar dia ou período
   remover_item: ['admin', 'gerente'],
+  profissionais: ['admin', 'gerente'], // cadastro de quem aplica (para registrar ao concluir)
 } as const satisfies Record<string, readonly StaffRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
 

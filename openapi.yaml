@@ -87,7 +87,7 @@ paths:
                       properties:
                         id: { type: string, format: uuid }
                         slug: { type: string, example: penha }
-                        name: { type: string, example: VERAZ Penha }
+                        name: { type: string, example: Radiance Penha }
                         address: { type: ['string', 'null'] }
 
   /units/{slug}:
@@ -953,7 +953,6 @@ components:
         clinic_id: { type: string, format: uuid }
         customer_id: { type: string, format: uuid }
         service_id: { type: string, format: uuid }
-        professional_id: { type: string, format: uuid }
         starts_at: { type: string, format: date-time }
         ends_at: { type: string, format: date-time }
         status: { $ref: '#/components/schemas/AppointmentStatus' }

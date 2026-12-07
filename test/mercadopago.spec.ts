@@ -32,7 +32,7 @@ const input = {
   amountCents: 150000,
   method: 'pix' as const,
   expiresAt: new Date(Date.now() + 30 * 60_000),
-  description: 'Agendamento VERAZ Piloto',
+  description: 'Agendamento Radiance Penha',
   idempotencyKey: 'pay-123',
   payer: { name: 'Mariana Souza', phoneE164: '+5511987654321', email: 'mariana@example.com' },
   externalReference: 'pay-123',
