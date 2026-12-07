@@ -107,6 +107,8 @@ jobs:
             --no-fail-on-empty-changeset
           echo "API_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
             --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> $GITHUB_ENV
+          echo "SITE_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
+            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text)" >> $GITHUB_ENV
 
       - name: Critério de saída (health check)
         run: |
@@ -121,6 +123,20 @@ jobs:
             echo "Tentativa $i: ainda não respondeu (${BODY:-sem resposta})"; sleep 10
           done
           echo "::error::Staging não respondeu ok em 5 minutos"; exit 1
+
+      - name: Endereço com HTTPS (CloudFront)
+        run: |
+          for i in $(seq 1 30); do
+            BODY=$(curl -s --max-time 5 "${SITE_URL}/v1/health" || true)
+            if [ "$BODY" = '{"status":"ok"}' ]; then
+              echo "HTTPS no ar: ${SITE_URL}/penha"
+              echo "### Site com HTTPS" >> $GITHUB_STEP_SUMMARY
+              echo "${SITE_URL}/penha" >> $GITHUB_STEP_SUMMARY
+              exit 0
+            fi
+            echo "Tentativa $i: ${BODY:-sem resposta}"; sleep 10
+          done
+          echo "::error::HTTPS não respondeu"; exit 1
 
       - name: Critério de saída da F1 (fluxo de reserva no staging)
         run: scripts/smoke-staging.sh
