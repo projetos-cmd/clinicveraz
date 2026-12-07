@@ -79,7 +79,6 @@ export class BookingService {
       clinic_id: a.clinic_id,
       customer_id: a.customer_id,
       service_id: a.service_id,
-      professional_id: a.professional_id,
       starts_at: a.starts_at.toISOString(),
       ends_at: a.ends_at.toISOString(),
       status: a.status,

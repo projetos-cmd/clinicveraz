@@ -33,6 +33,15 @@ const UnitInput = z.object({
   hours: Hours.optional(),
 });
 
+const COUNCILS = ['CRM', 'CRO', 'CRBM', 'COREN', 'CRF', 'Outro'] as const;
+const ProfessionalInput = z.object({
+  name: z.string().trim().min(2).max(120),
+  council: z.enum(COUNCILS).nullable().optional(),
+  council_number: z.string().trim().max(20).nullable().optional(),
+  council_uf: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, 'UF com 2 letras').nullable().optional(),
+  active: z.boolean().optional(),
+});
+
 const Closure = z.object({
   date: DAY,
   period: z.enum(['dia', 'manha', 'tarde', 'noite']),
@@ -227,5 +236,59 @@ export class StaffUnitsController {
     await this.db.tx(async (c) => this.writeHours(c, id, h));
     await audit(this.db, u, 'edit_hours', 'clinic', id, before.hours, h);
     return this.unitOr404(u, id);
+  }
+
+  // ------------------------------------------------------------ profissionais da unidade
+  // Só para registrar quem aplicou ao concluir. A cliente não escolhe profissional.
+  private professionals(unitId: string, id?: string) {
+    return this.db.query(
+      `SELECT p.id, p.name, p.council, p.council_number, p.council_uf, p.active,
+              (SELECT count(*)::int FROM appointment a WHERE a.professional_id = p.id) AS atendimentos
+         FROM professional p JOIN clinic_professional cp ON cp.professional_id = p.id AND cp.clinic_id = $1
+        WHERE ($2::uuid IS NULL OR p.id = $2) ORDER BY p.active DESC, p.name`,
+      [unitId, id ?? null],
+    );
+  }
+
+  @Get(':id/professionals')
+  @Requires('agenda')
+  async listProfessionals(@Staff() u: StaffUser, @Param('id', ParseUUIDPipe) id: string) {
+    await this.unitOr404(u, id);
+    return { data: await this.professionals(id) };
+  }
+
+  @Post(':id/professionals')
+  @Requires('profissionais')
+  async addProfessional(@Staff() u: StaffUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    await this.unitOr404(u, id);
+    const b = parse(ProfessionalInput, body);
+    const pid = await this.db.tx(async (c) => {
+      const p = (
+        await c.query<{ id: string }>(
+          `INSERT INTO professional (organization_id, name, council, council_number, council_uf) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+          [u.organization_id, b.name, b.council ?? null, b.council_number || null, b.council_uf || null],
+        )
+      ).rows[0];
+      await c.query(`INSERT INTO clinic_professional (clinic_id, professional_id) VALUES ($1, $2)`, [id, p.id]);
+      await audit(c, u, 'create_professional', 'professional', p.id, null, b);
+      return p.id;
+    });
+    return (await this.professionals(id, pid))[0];
+  }
+
+  /** Editar ou desativar (não apaga: o histórico de atendimentos aponta para ela). */
+  @Patch(':id/professionals/:pid')
+  @Requires('profissionais')
+  async editProfessional(@Staff() u: StaffUser, @Param('id', ParseUUIDPipe) id: string, @Param('pid', ParseUUIDPipe) pid: string, @Body() body: unknown) {
+    await this.unitOr404(u, id);
+    const before = (await this.professionals(id, pid))[0] as any;
+    if (!before) throw notFound('Profissional não encontrada nesta unidade');
+    const b = parse(ProfessionalInput, { ...before, ...(body as object) });
+    await this.db.query(
+      `UPDATE professional SET name=$2, council=$3, council_number=$4, council_uf=$5, active=$6, updated_at=now() WHERE id=$1`,
+      [pid, b.name, b.council ?? null, b.council_number || null, b.council_uf || null, b.active ?? true],
+    );
+    await audit(this.db, u, 'edit_professional', 'professional', pid, before, b);
+    return (await this.professionals(id, pid))[0];
   }
 }

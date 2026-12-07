@@ -74,7 +74,7 @@ describe('Painel da equipe', () => {
     expect((await call('POST', '/staff/login', { email: ADMIN_EMAIL, password: 'errada-errada' })).status).toBe(401);
     const r = await call('POST', '/staff/login', { email: 'ADMIN@veraz.test', password: ADMIN_PW });
     expect(r.status).toBe(200);
-    expect(r.body.user).toMatchObject({ role: 'admin', permissions: ['catalogo', 'reservar', 'agenda', 'operar_agenda', 'equipe', 'unidades', 'fechamentos', 'remover_item'] });
+    expect(r.body.user).toMatchObject({ role: 'admin', permissions: ['catalogo', 'reservar', 'agenda', 'operar_agenda', 'equipe', 'unidades', 'fechamentos', 'remover_item', 'profissionais'] });
     expect(r.body.user.clinics[0].id).toBe(CLINIC);
     admin = r.body.access_token;
   });
@@ -150,6 +150,19 @@ describe('Painel da equipe', () => {
     await call('DELETE', `/staff/services/${a.body.id}`, undefined, admin);
     await call('DELETE', `/staff/services/${b.body.id}?clinic_id=${u.body.id}`, undefined, admin);
     expect((await call('DELETE', `/staff/units/${u.body.id}`, undefined, admin)).status).toBe(204);
+  });
+
+  it('profissionais da unidade: só para registrar quem aplicou; desativar tira da lista sem apagar', async () => {
+    expect((await call('POST', `/staff/units/${CLINIC}/professionals`, { name: 'Carla Souza' }, recepcao)).status).toBe(403);
+    const c = await call('POST', `/staff/units/${CLINIC}/professionals`, { name: 'Carla Souza', council: 'CRBM', council_number: '12345', council_uf: 'sp' }, admin);
+    expect(c.status).toBe(201);
+    expect(c.body).toMatchObject({ name: 'Carla Souza', council: 'CRBM', council_uf: 'SP', active: true, atendimentos: 0 });
+    expect((await call('POST', `/staff/units/${CLINIC}/professionals`, { name: 'X', council: 'ABC' }, admin)).status).toBe(400);
+    const ativos = async () => (await call('GET', '/staff/professionals', undefined, recepcao)).body.data.map((p: any) => p.name);
+    expect(await ativos()).toContain('Carla Souza');
+    expect((await call('PATCH', `/staff/units/${CLINIC}/professionals/${c.body.id}`, { active: false }, admin)).body.active).toBe(false);
+    expect(await ativos()).not.toContain('Carla Souza');
+    expect((await call('GET', `/staff/units/${CLINIC}/professionals`, undefined, recepcao)).body.data.find((p: any) => p.id === c.body.id).active).toBe(false);
   });
 
   let bookingId: string;

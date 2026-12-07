@@ -128,6 +128,7 @@ describe('F1 — reserva', () => {
     const r = await hold(mari.token, at('10:00'), 'mari-10h-0001', { lead_id: mari.leadId });
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ status: 'hold', price_cents: 150000, deposit_cents: 150000, anamnesis_pending: true });
+    expect(r.body).not.toHaveProperty('professional_id'); // a cliente não escolhe nem vê profissional
     expect(r.body.payment).toMatchObject({ kind: 'full', method: 'pix', amount_cents: 150000, status: 'pending' });
     expect(r.body.payment.pix.qr_code).toContain('PIX-SIMULADO');
     const ttl = Date.parse(r.body.hold_expires_at) - Date.now();
