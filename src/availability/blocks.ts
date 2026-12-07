@@ -56,21 +56,23 @@ export function allBlocks(i: BlocksInput): Block[] {
   const last = DateTime.fromISO(i.to, { zone: i.timezone }).startOf('day');
   if (!day.isValid || !last.isValid) return out;
 
+  const step = i.blockMinutes * 60_000;
   for (; day <= last; day = day.plus({ days: 1 })) {
     const weekday = day.weekday % 7; // luxon: 1 = segunda … 7 = domingo
     const periods = i.hours.filter((h) => h.weekday === weekday).sort((a, b) => a.start.localeCompare(b.start));
     for (const h of periods) {
       const [sh, sm] = h.start.split(':').map(Number);
       const [eh, em] = h.end.split(':').map(Number);
-      let t = day.set({ hour: sh, minute: sm });
-      const end = day.set({ hour: eh, minute: em });
-      for (; t.plus({ minutes: i.blockMinutes }) <= end; t = t.plus({ minutes: i.blockMinutes })) {
-        const ms = t.toMillis();
+      // Luxon só no início do período (fuso e horário de verão); dentro dele, aritmética simples em ms.
+      const p0 = day.set({ hour: sh, minute: sm });
+      const pEnd = day.set({ hour: eh, minute: em }).toMillis();
+      const off = p0.offset; // minutos em relação ao UTC (ex.: -180)
+      for (let ms = p0.toMillis(); ms + step <= pEnd; ms += step) {
         if (ms < earliest || ms > horizon) continue;
         if (i.closures.some((c) => ms >= c.start && ms < c.end)) continue;
         out.push({
-          startsAt: t.toISO({ suppressMilliseconds: true })!,
-          endsAt: t.plus({ minutes: i.blockMinutes }).toISO({ suppressMilliseconds: true })!,
+          startsAt: isoAt(ms, off),
+          endsAt: isoAt(ms + step, off),
           period: h.period,
           unitLeft: Math.max(0, i.unitCapacity - (i.unitTaken.get(ms) ?? 0)),
           serviceLeft: i.services.length ? Math.min(...i.services.map((x) => Math.max(0, x.capacity - (x.taken.get(ms) ?? 0)))) : 0,
@@ -79,6 +81,15 @@ export function allBlocks(i: BlocksInput): Block[] {
     }
   }
   return out;
+}
+
+const p2 = (n: number) => String(n).padStart(2, '0');
+/** Mesmo formato do luxon toISO({ suppressMilliseconds: true }): 2026-12-08T10:00:00-03:00 */
+export function isoAt(ms: number, offsetMinutes: number): string {
+  const d = new Date(ms + offsetMinutes * 60_000);
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const a = Math.abs(offsetMinutes);
+  return `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}${sign}${p2(Math.floor(a / 60))}:${p2(a % 60)}`;
 }
 
 /** Só os blocos com vaga na unidade e no procedimento. */

@@ -19,6 +19,9 @@ export function createPool(): Pool {
       // Staging: TLS sem validar a CA. Produção: validar com o bundle de CA do RDS.
       ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
       max,
+      // Mantém as conexões abertas: reabrir com TLS no RDS custava ~2 s na primeira visita depois de um tempo parado.
+      idleTimeoutMillis: 0,
+      keepAlive: true,
     });
   }
   return new Pool({
