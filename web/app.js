@@ -273,15 +273,20 @@ function ir(tela) { s.tela = tela; s.erro = null; render(); window.scrollTo(0, 0
 
 async function carregarInicio() {
   try {
-    s.unidades = (await api('/units')).data;
+    // Endereço com a unidade (/penha): busca a lista e a unidade ao mesmo tempo, sem esperar uma pela outra.
+    if (slugDaUrl) {
+      const [lista, unidade] = await Promise.all([api('/units'), api(`/units/${slugDaUrl}`).catch(() => null)]);
+      s.unidades = lista.data;
+      if (unidade) return entrarNaUnidade(unidade.slug, unidade);
+    } else s.unidades = (await api('/units')).data;
     const escolhida = s.unidades.find((u) => u.slug === slugDaUrl || u.id === slugDaUrl)
       || (s.unidades.length === 1 ? s.unidades[0] : s.unidades.find((u) => u.slug === memo.get('unidade')));
     if (!escolhida) { s.tela = 'unidade'; return render(); }
     await entrarNaUnidade(escolhida.slug);
   } catch (e) { s.erro = 'Não foi possível carregar os procedimentos. ' + e.message; render(); }
 }
-async function entrarNaUnidade(slug) {
-  s.clinica = await api(`/units/${slug}`); CLINIC = s.clinica.id; memo.set('unidade', slug);
+async function entrarNaUnidade(slug, jaCarregada) {
+  s.clinica = jaCarregada || await api(`/units/${slug}`); CLINIC = s.clinica.id; memo.set('unidade', slug);
   s.servicos = (await api(`/clinics/${CLINIC}/services`)).data;
   if (s.sacola.some((l) => !s.servicos.find((x) => x.id === l.service.id))) { s.sacola = []; salvarSacola(); }
   s.servico = null; s.slot = null; ir('inicio');
