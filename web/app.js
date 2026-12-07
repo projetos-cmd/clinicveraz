@@ -181,7 +181,7 @@ const telas = {
     <main><div><h2>Quem vem?</h2><p class="sub">Usamos para confirmar a reserva e enviar o recibo.</p></div>
       <form id="f-dados" novalidate>
         <label class="campo">Nome completo<input type="text" name="name" autocomplete="name" required value="${esc(d.name)}"></label>
-        <label class="campo">WhatsApp<input type="tel" name="phone" inputmode="numeric" autocomplete="tel-national" placeholder="(11) 98765-4321" required value="${esc(d.phone)}"><small>Enviamos um código de 6 dígitos para confirmar.</small></label>
+        <label class="campo">Celular com WhatsApp<input type="tel" name="phone" inputmode="numeric" autocomplete="tel-national" placeholder="(11) 98765-4321" required value="${esc(d.phone)}"><small>Enviamos um código de 6 dígitos pelo WhatsApp para confirmar.</small></label>
         <label class="campo">E-mail<input type="email" name="email" autocomplete="email" inputmode="email" required value="${esc(d.email)}"><small>O Mercado Pago pede e-mail para emitir o Pix.</small></label>
         <label class="check"><input type="checkbox" name="service" required ${d.ok ? 'checked' : ''}><span>Concordo com o uso dos meus dados para agendar e realizar o atendimento.</span></label>
         <label class="check"><input type="checkbox" name="presente" ${s.presente ? 'checked' : ''} data-acao="presente"><span>É para outra pessoa? (presente)</span></label>
@@ -198,14 +198,15 @@ const telas = {
 
   codigo() {
     return `${topo(4, 'Confirme o WhatsApp', 'dados')}
-    <main><div><h2>Digite o código</h2><p class="sub">Enviamos para ${esc(mascaraTel(s.dados.phone))}.</p></div>
-      ${s.demo ? `<div class="aviso">Ambiente de teste: o WhatsApp ainda não está ligado. Seu código é <strong>${esc(s.demo)}</strong>.</div>` : ''}
+    <main><div><h2>Digite o código</h2><p class="sub">Enviamos pelo WhatsApp para ${esc(mascaraTel(s.dados.phone))}. Pode levar até um minuto.</p></div>
+      ${s.demo ? `<div class="aviso">Ambiente de teste: o WhatsApp não é enviado. Seu código é <strong>${esc(s.demo)}</strong>.</div>` : ''}
       <form id="f-codigo" novalidate>
         <label class="campo"><span class="sr">Código</span><input class="codigo" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
         ${erroHtml()}
         <button class="btn" type="submit" ${s.ocupado ? 'disabled' : ''}>${s.ocupado ? 'Reservando…' : 'Confirmar e reservar'}</button>
         <button class="btn link" type="button" data-acao="reenviar">Reenviar código</button>
-      </form></main>`;
+      </form>
+      ${s.clinica?.contact?.whatsapp_e164 ? `<div class="aviso">Não chegou? O código vai para o WhatsApp desse número. Se ele não tem WhatsApp, a equipe agenda para você. ${botaoWa('Olá! Não recebi o código para agendar pelo site.', 'Falar com a equipe')}</div>` : ''}</main>`;
   },
 
   pagamento() {
@@ -303,7 +304,7 @@ async function enviarDados(form) {
   s.dados = d; store.set('dados', { ...d, ok: false, politica: false });
   const e164 = telE164(d.phone);
   if (d.name.length < 2) return falha('Informe seu nome.');
-  if (!e164) return falha('Informe o WhatsApp com DDD, 11 dígitos.');
+  if (!e164) return falha('Informe o celular com DDD, 11 dígitos.');
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) return falha('Informe um e-mail válido.');
   if (!d.ok) return falha('Para agendar, precisamos do seu consentimento de uso dos dados.');
   if (!d.politica) return falha('Leia e aceite a política de cancelamento e remarcação.');
@@ -326,7 +327,7 @@ async function enviarDados(form) {
   } catch (e) { s.ocupado = false; falha(e.message); }
 }
 async function pedirCodigo(e164) {
-  const r = await api('/otp', { method: 'POST', body: { phone_e164: e164 } });
+  const r = await api('/otp', { method: 'POST', body: { phone_e164: e164, channel: 'whatsapp' } });
   s.demo = r.demo_code || null;
 }
 async function enviarCodigo(form) {

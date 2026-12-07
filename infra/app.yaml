@@ -32,10 +32,31 @@ Parameters:
     Type: String
     Default: projetos@stageag.com
     Description: E-mail do primeiro administrador do painel da equipe.
+  MessagingProvider:
+    Type: String
+    AllowedValues: [fake, aws_whatsapp]
+    Default: fake
+    Description: Envio do código (fake = simulado, código na tela; aws_whatsapp = WhatsApp real pela AWS).
+  WhatsappPhoneNumberId:
+    Type: String
+    Default: ""
+    Description: Id do número no AWS End User Messaging Social (phone-number-id-...). Obrigatório com aws_whatsapp.
+  WhatsappOtpTemplate:
+    Type: String
+    Default: codigo_verificacao
+    Description: Nome do modelo de autenticação aprovado pela Meta.
+  WhatsappRegion:
+    Type: String
+    Default: sa-east-1
+    Description: Região onde a conta do WhatsApp está ligada na AWS (uma só para staging e produção).
+  BrandName:
+    Type: String
+    Default: Radiance
 
 Conditions:
   IsProd: !Equals [!Ref Env, production]
   HasMp: !Not [!Equals [!Ref MpAccessTokenSecretArn, ""]]
+  HasWhatsapp: !Equals [!Ref MessagingProvider, aws_whatsapp]
 
 Resources:
   # ---------------------------------------------------------------- Rede
@@ -209,6 +230,17 @@ Resources:
           - Effect: Allow
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
+      Policies:
+        - !If
+          - HasWhatsapp
+          - PolicyName: send-whatsapp
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: social-messaging:SendWhatsAppMessage
+                  Resource: "*"
+          - !Ref AWS::NoValue
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -234,11 +266,16 @@ Resources:
             - { Name: DB_USER, Value: app_admin }
             - { Name: DB_SSL, Value: "true" }
             - { Name: APP_ENV, Value: !Ref Env }
-            # Staging: dados de demonstracao e codigo OTP visivel (sem WhatsApp ainda).
+            # Staging: dados de demonstracao; codigo OTP na tela enquanto MessagingProvider=fake.
             - { Name: SEED_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
             - { Name: ADMIN_EMAIL, Value: !Ref AdminEmail }
+            - { Name: MESSAGING_PROVIDER, Value: !Ref MessagingProvider }
+            - { Name: WHATSAPP_PHONE_NUMBER_ID, Value: !Ref WhatsappPhoneNumberId }
+            - { Name: WHATSAPP_OTP_TEMPLATE, Value: !Ref WhatsappOtpTemplate }
+            - { Name: WHATSAPP_REGION, Value: !Ref WhatsappRegion }
+            - { Name: BRAND_NAME, Value: !Ref BrandName }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"
