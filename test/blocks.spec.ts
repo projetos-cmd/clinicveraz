@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BlocksInput, allBlocks, freeBlocks } from '../src/availability/blocks';
+import { DateTime } from 'luxon';
+import { BlocksInput, allBlocks, freeBlocks, isoAt } from '../src/availability/blocks';
 
 const TZ = 'America/Sao_Paulo';
 const hours = [1, 2, 3, 4, 5, 6].flatMap((weekday) => [
@@ -73,5 +74,15 @@ describe('blocos de chegada', () => {
     const k = ms('2026-12-08T10:00');
     const f = freeBlocks(base({ services: [{ capacity: 3, taken: new Map() }, { capacity: 1, taken: new Map([[k, 1]]) }] })).map((x) => hm(x.startsAt));
     expect(f[0]).toBe('10:15');
+  });
+
+  it('formata o horário igual ao luxon, inclusive com horário de verão', () => {
+    for (const zone of ['America/Sao_Paulo', 'America/New_York', 'Asia/Kolkata']) {
+      for (let k = 0; k < 400; k++) {
+        const ms = Date.UTC(2026, 0, 1) + k * 23 * 3_600_000 + (k % 4) * 15 * 60_000;
+        const dt = DateTime.fromMillis(ms, { zone });
+        expect(isoAt(ms, dt.offset)).toBe(dt.toISO({ suppressMilliseconds: true }));
+      }
+    }
   });
 });
