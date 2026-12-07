@@ -191,8 +191,8 @@ export class BookingService {
           await c.query<{ id: string; hold_expires_at: Date }>(
             `INSERT INTO appointment (clinic_id, customer_id, service_id, starts_at, ends_at, status, channel,
                                       hold_expires_at, price_cents, deposit_cents, idempotency_key, cancel_policy_version,
-                                      beneficiary_name, beneficiary_phone_e164)
-             VALUES ($1, $2, $3, $4, $5, 'hold', $6, now() + ($7 || ' minutes')::interval, $8, $9, $10, $11, $12, $13)
+                                      beneficiary_name, beneficiary_phone_e164, list_price_cents)
+             VALUES ($1, $2, $3, $4, $5, 'hold', $6, now() + ($7 || ' minutes')::interval, $8, $9, $10, $11, $12, $13, $8)
              RETURNING id, hold_expires_at`,
             [input.clinic_id, customerId, service.id, starts, ends, channel, clinic.hold_ttl_minutes, price, amount, idempotencyKey, input.cancel_policy_version,
              input.beneficiary?.name ?? null, input.beneficiary?.phone_e164 ?? null],
@@ -286,7 +286,7 @@ export class BookingService {
         await event(c, a.clinic_id, 'payment.failed', 'payment', p.id, {});
         return this.view(a.id, c);
       }
-      if (status !== 'approved' || p.status === 'approved' || p.status === 'refunded') return this.view(a.id, c);
+      if (status !== 'approved' || ['approved', 'partially_refunded', 'refunded'].includes(p.status)) return this.view(a.id, c);
 
       await c.query(`UPDATE payment SET status = 'approved', approved_at = now(), updated_at = now() WHERE id = $1`, [p.id]);
       await event(c, a.clinic_id, 'payment.succeeded', 'payment', p.id, { value_cents: p.amount_cents });
@@ -343,18 +343,38 @@ export class BookingService {
     );
   }
 
+  /** Estorna o que ainda não foi devolvido deste pagamento (total, ou o saldo depois de estornos parciais). */
   private async refundInTx(c: PoolClient, p: any, reason: string) {
-    const r = await this.payments.refund(p.provider_ref, p.amount_cents);
+    const already = Number((await c.query(`SELECT COALESCE(sum(amount_cents), 0) AS s FROM refund WHERE payment_id = $1`, [p.id])).rows[0].s);
+    // O que já virou crédito (procedimento retirado) não volta de novo no estorno.
+    const credited = Number((await c.query(`SELECT COALESCE(sum(amount_cents), 0) AS s FROM customer_credit WHERE origin_appointment_id = $1`, [p.appointment_id])).rows[0].s);
+    const left = p.amount_cents - already - credited;
+    if (left <= 0) return null;
+    const r = await this.payments.refund(p.provider_ref, left, { partial: already + credited > 0 });
     const refund = (
       await c.query(
         `INSERT INTO refund (payment_id, amount_cents, reason, status, provider_ref) VALUES ($1, $2, $3, $4, $5)
          RETURNING id, payment_id, amount_cents, status, reason`,
-        [p.id, p.amount_cents, reason, r.status, r.providerRef],
+        [p.id, left, reason, r.status, r.providerRef],
       )
     ).rows[0];
     await c.query(`UPDATE payment SET status = 'refunded', updated_at = now() WHERE id = $1`, [p.id]);
-    const clinicId = (await c.query(`SELECT clinic_id FROM payment WHERE id = $1`, [p.id])).rows[0].clinic_id;
-    await event(c, clinicId, 'payment.refunded', 'payment', p.id, { value_cents: p.amount_cents, reason });
+    await event(c, p.clinic_id, 'payment.refunded', 'payment', p.id, { value_cents: left, reason });
+    return refund;
+  }
+
+  /** Estorno parcial (ex.: procedimento retirado da visita). */
+  async partialRefundInTx(c: PoolClient, p: any, amountCents: number, reason: string, key: string) {
+    const r = await this.payments.refund(p.provider_ref, amountCents, { partial: true, key });
+    const refund = (
+      await c.query(
+        `INSERT INTO refund (payment_id, amount_cents, reason, status, provider_ref) VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, payment_id, amount_cents, status, reason`,
+        [p.id, amountCents, reason, r.status, r.providerRef],
+      )
+    ).rows[0];
+    await c.query(`UPDATE payment SET status = 'partially_refunded', updated_at = now() WHERE id = $1`, [p.id]);
+    await event(c, p.clinic_id, 'payment.refunded', 'payment', p.id, { value_cents: amountCents, reason, partial: true });
     return refund;
   }
 
@@ -419,7 +439,7 @@ export class BookingService {
       if (p?.status === 'pending') {
         await c.query(`UPDATE payment SET status = 'expired', updated_at = now() WHERE id = $1`, [p.id]);
         if (p.provider_ref) await this.payments.cancelCharge(p.provider_ref);
-      } else if (p?.status === 'approved' && clinic.refund_on_cancel) {
+      } else if ((p?.status === 'approved' || p?.status === 'partially_refunded') && clinic.refund_on_cancel) {
         refund = await this.refundInTx(c, p, by.staff ? 'clinic_cancel' : 'customer_cancel');
       }
       await event(c, a.clinic_id, 'appointment.canceled', 'appointment', a.id, { by: by.staff ? 'clinic' : 'customer', refunded: !!refund });

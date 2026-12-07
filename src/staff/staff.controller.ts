@@ -12,6 +12,7 @@ import { StaffRetentionController } from './staff-retention.controller';
 import { StaffUnitsController } from './staff-units.controller';
 import { DAY, PHONE, ROLE, UUID, appointmentRows, audit, clinicFor, conflict, parse } from './staff-common';
 import {
+  DISCOUNT_CAP,
   PASSWORD_RULE,
   ROLE_LABEL,
   Requires,
@@ -72,7 +73,7 @@ export class StaffAuthController {
       `SELECT id, name, timezone FROM clinic WHERE organization_id = $1 ORDER BY created_at`,
       [u.organization_id],
     );
-    return { id: u.id, name: u.name, email: u.email, role: u.role, role_label: ROLE_LABEL[u.role], permissions: permissionsOf(u.role), clinics };
+    return { id: u.id, name: u.name, email: u.email, role: u.role, role_label: ROLE_LABEL[u.role], permissions: permissionsOf(u.role), discount_cap_pct: DISCOUNT_CAP[u.role], clinics };
   }
 
   @Get('me')
@@ -247,11 +248,16 @@ const StaffBooking = z.object({
   beneficiary: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE }).optional(),
   starts_at: z.string().min(10),
   customer: z.object({ name: z.string().trim().min(2).max(120), phone_e164: PHONE, email: z.string().email().optional().or(z.literal('').transform(() => undefined)) }),
-  price_cents: z.number().int().min(0).max(100_000_00).optional(),
+  /** Desconto manual: limite por cargo e motivo obrigatório. Substitui o antigo "valor combinado". */
+  discount: z.object({ cents: z.number().int().min(1).max(100_000_00), reason: z.string().trim().min(3).max(300) }).optional(),
   notes: z.string().trim().max(500).optional(),
   credit_id: UUID.optional(),
+}).strict();
+const StatusChange = z.object({
+  status: z.enum(['in_service', 'completed', 'no_show', 'canceled']),
+  reason: z.string().trim().max(300).optional(),
+  professional_id: UUID.optional(), // quem aplicou (ao concluir)
 });
-const StatusChange = z.object({ status: z.enum(['in_service', 'completed', 'no_show', 'canceled']), reason: z.string().trim().max(300).optional() });
 const ALLOWED: Record<string, string[]> = { in_service: ['confirmed'], completed: ['confirmed', 'in_service'], no_show: ['confirmed'] };
 
 @Controller('staff')
@@ -302,7 +308,15 @@ export class StaffAgendaController {
       throw new ProblemException(HttpStatus.CONFLICT, 'slot_taken', 'Horário indisponível ou sem vaga');
     }
     const ends = new Date(starts.getTime() + services.reduce((t, x) => t + x.duration_min, 0) * 60_000);
-    const price = b.price_cents ?? total;
+    const discount = b.discount?.cents ?? 0;
+    const cap = DISCOUNT_CAP[u.role];
+    if (discount > total) throw badRequest('Desconto maior que o valor da visita');
+    if (cap !== null && discount > Math.floor((total * cap) / 100)) {
+      throw new ProblemException(HttpStatus.FORBIDDEN, 'discount_over_limit', cap === 0
+        ? 'Seu cargo não dá desconto. Peça para a gerência.'
+        : `Seu limite de desconto é ${cap}% (${(Math.floor((total * cap) / 100) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}).`);
+    }
+    const price = total - discount;
 
     try {
       const id = await this.db.tx(async (c) => {
@@ -338,10 +352,10 @@ export class StaffAgendaController {
           await c.query<{ id: string }>(
             `INSERT INTO appointment (clinic_id, customer_id, service_id, starts_at, ends_at, status, channel,
                                       price_cents, deposit_cents, idempotency_key, booked_by_staff_id, payment_at_clinic, notes, paid_with_credit_id,
-                                      beneficiary_name, beneficiary_phone_e164)
-             VALUES ($1,$2,$3,$4,$5,'confirmed','reception',$6,0,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+                                      beneficiary_name, beneficiary_phone_e164, list_price_cents, discount_cents, discount_reason, discount_by)
+             VALUES ($1,$2,$3,$4,$5,'confirmed','reception',$6,0,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
             [clinic.id, cust.id, service.id, starts, ends, price, key, u.id, !credit || credit.amount_cents < price, b.notes ?? null, credit?.id ?? null,
-             b.beneficiary?.name ?? null, b.beneficiary?.phone_e164 ?? null],
+             b.beneficiary?.name ?? null, b.beneficiary?.phone_e164 ?? null, total, discount, b.discount?.reason ?? null, discount ? u.id : null],
           )
         ).rows[0];
         await insertItems(c, a.id, items);
@@ -351,7 +365,7 @@ export class StaffAgendaController {
           a.id,
           JSON.stringify({ channel: 'staff', payment_at_clinic: true }),
         ]);
-        await audit(c, u, 'staff_booking', 'appointment', a.id, null, { items, starts_at: starts.toISOString(), price_cents: price, list_price_cents: total });
+        await audit(c, u, 'staff_booking', 'appointment', a.id, null, { items, starts_at: starts.toISOString(), price_cents: price, list_price_cents: total, discount_cents: discount, discount_reason: b.discount?.reason ?? null });
         return a.id;
       });
       return this.one(id);
@@ -409,7 +423,13 @@ export class StaffAgendaController {
       return { appointment: await this.one(id), refund: r.refund ?? null };
     }
     if (!ALLOWED[b.status].includes(a.status)) throw new ProblemException(HttpStatus.CONFLICT, 'invalid_transition', `Não dá para ir de ${a.status} para ${b.status}`);
+    if (b.professional_id) {
+      if (b.status !== 'completed') throw badRequest('Quem aplicou só é informado ao concluir');
+      const ok = await this.db.query(`SELECT 1 FROM clinic_professional WHERE clinic_id = $1 AND professional_id = $2`, [a.clinic_id, b.professional_id]);
+      if (!ok.length) throw badRequest('Profissional não pertence a esta unidade');
+    }
     await this.db.tx(async (c) => {
+      if (b.professional_id) await c.query(`UPDATE appointment SET professional_id = $2 WHERE id = $1`, [id, b.professional_id]);
       // Check-in marca a ordem de chegada real.
       await c.query(
         `UPDATE appointment SET status = $2, checked_in_at = CASE WHEN $3 THEN now() ELSE checked_in_at END, updated_at = now() WHERE id = $1`,
@@ -417,7 +437,7 @@ export class StaffAgendaController {
       );
       if (b.status === 'no_show') await c.query(`UPDATE appointment_slot SET active = false WHERE appointment_id = $1`, [id]);
       await c.query(`INSERT INTO domain_event (clinic_id, type, aggregate_type, aggregate_id, data) VALUES ($1,$2,'appointment',$3,'{}')`, [a.clinic_id, `appointment.${b.status}`, id]);
-      await audit(c, u, 'appointment_status', 'appointment', id, { status: a.status }, { status: b.status });
+      await audit(c, u, 'appointment_status', 'appointment', id, { status: a.status }, { status: b.status, professional_id: b.professional_id ?? null });
     });
     return { appointment: await this.one(id) };
   }

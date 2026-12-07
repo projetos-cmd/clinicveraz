@@ -124,9 +124,20 @@ export class MercadoPagoProvider implements PaymentProvider {
     return mapOrderStatus(order?.status, order?.status_detail);
   }
 
-  async refund(providerRef: string) {
-    // Corpo vazio = estorno total.
-    const order = await this.call('POST', `/v1/orders/${encodeURIComponent(providerRef)}/refund`, undefined, `refund:${providerRef}`);
+  async refund(providerRef: string, amountCents?: number, opts?: { partial?: boolean; key?: string }) {
+    const path = `/v1/orders/${encodeURIComponent(providerRef)}/refund`;
+    let order: any;
+    if (opts?.partial && amountCents) {
+      // Parcial: precisa do id da transação de pagamento (PAY...) da order.
+      const cur = await this.call('GET', `/v1/orders/${encodeURIComponent(providerRef)}`);
+      const payId = cur?.transactions?.payments?.[0]?.id;
+      if (!payId) throw new Error('Order sem transação de pagamento para estorno parcial');
+      order = await this.call('POST', path, { transactions: [{ id: payId, amount: money(amountCents) }] }, opts.key ?? `refund:${providerRef}:${amountCents}`);
+      const r = (order?.transactions?.refunds ?? []).at(-1);
+      return { providerRef: r?.id ?? `${providerRef}:refund:${amountCents}`, status: r?.status === 'processed' ? ('approved' as const) : ('pending' as const) };
+    }
+    // Corpo vazio = estorno total (do que ainda não foi devolvido).
+    order = await this.call('POST', path, undefined, opts?.key ?? `refund:${providerRef}`);
     const r = order?.transactions?.refunds?.[0];
     const done = mapOrderStatus(order?.status, order?.status_detail) === 'refunded' || r?.status === 'processed';
     return { providerRef: r?.id ?? `${providerRef}:refund`, status: done ? ('approved' as const) : ('pending' as const) };

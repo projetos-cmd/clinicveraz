@@ -26,7 +26,8 @@ export interface PaymentProvider {
   readonly name: string;
   createCharge(input: CreateChargeInput): Promise<Charge>;
   getStatus(providerRef: string): Promise<ChargeStatus>;
-  refund(providerRef: string, amountCents: number): Promise<{ providerRef: string; status: 'approved' | 'pending' }>;
+  /** Estorno. Com `partial`, devolve só `amountCents` (vários parciais podem somar até o valor pago). */
+  refund(providerRef: string, amountCents: number, opts?: { partial?: boolean; key?: string }): Promise<{ providerRef: string; status: 'approved' | 'pending' }>;
   /** Cancela uma cobrança ainda não paga (melhor esforço). */
   cancelCharge(providerRef: string): Promise<void>;
   /** Exige e-mail do pagador? (Mercado Pago: sim) */
@@ -60,8 +61,11 @@ export class FakePaymentProvider implements PaymentProvider {
     return FakePaymentProvider.charges.get(providerRef) ?? 'pending';
   }
 
-  async refund(providerRef: string) {
-    FakePaymentProvider.charges.set(providerRef, 'refunded');
+  static readonly partialRefunds: Array<{ providerRef: string; amountCents: number }> = [];
+
+  async refund(providerRef: string, amountCents: number, opts?: { partial?: boolean }) {
+    if (opts?.partial) FakePaymentProvider.partialRefunds.push({ providerRef, amountCents });
+    else FakePaymentProvider.charges.set(providerRef, 'refunded');
     return { providerRef: `fake_refund_${randomUUID()}`, status: 'approved' as const };
   }
 

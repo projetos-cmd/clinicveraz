@@ -7,6 +7,8 @@ export type ProblemCode =
   | 'unauthorized'
   | 'not_found'
   | 'slot_taken'
+  | 'discount_over_limit'
+  | 'last_item'
   | 'hold_expired'
   | 'invalid_transition'
   | 'anamnesis_required'
