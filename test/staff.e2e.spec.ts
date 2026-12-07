@@ -158,14 +158,14 @@ describe('Painel da equipe', () => {
     expect(av.status).toBe(200);
     const slot = av.body.slots[0];
     expect(slot).toMatchObject({ period: 'manha', unit_left: 2, service_left: 3 });
-    const body = (name: string, phone: string) => ({
+    const body = (name: string, phone: string, discount?: object) => ({
       service_id: HIALURONICO,
       starts_at: slot.starts_at,
       customer: { name, phone_e164: phone, email: '' },
-      price_cents: 135000,
+      discount,
       notes: 'fechou no Instagram, paga na clínica',
     });
-    const r = await call('POST', '/staff/appointments', body('Paula Lima', '+5511966660001'), luciana, idem());
+    const r = await call('POST', '/staff/appointments', body('Paula Lima', '+5511966660001', { cents: 15000, reason: 'primeira visita' }), luciana, idem());
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ status: 'confirmed', payment_at_clinic: true, price_cents: 135000, booked_by: 'Luciana', customer_name: 'Paula Lima', payment_status: null, professional_id: null });
     bookingId = r.body.id;

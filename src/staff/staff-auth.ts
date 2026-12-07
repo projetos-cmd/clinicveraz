@@ -13,7 +13,7 @@ export type StaffRole = 'admin' | 'gerente' | 'vendedor' | 'recepcao';
 /** O que cada papel enxerga. Mudar acesso de alguém = mudar esta tabela. */
 export const PERMISSIONS = {
   catalogo: ['admin', 'gerente'],
-  reservar: ['admin', 'vendedor', 'recepcao'],
+  reservar: ['admin', 'gerente', 'vendedor', 'recepcao'],
   agenda: ['admin', 'gerente', 'recepcao', 'vendedor'],
   operar_agenda: ['admin', 'recepcao'], // check-in, concluir, falta, cancelar
   equipe: ['admin'],
@@ -22,6 +22,9 @@ export const PERMISSIONS = {
   remover_item: ['admin', 'gerente'],
 } as const satisfies Record<string, readonly StaffRole[]>;
 export type Permission = keyof typeof PERMISSIONS;
+
+/** Desconto manual máximo por cargo, em % do preço de tabela (null = sem limite). */
+export const DISCOUNT_CAP: Record<StaffRole, number | null> = { admin: null, gerente: 20, vendedor: 10, recepcao: 0 };
 export const permissionsOf = (role: StaffRole) => (Object.keys(PERMISSIONS) as Permission[]).filter((p) => (PERMISSIONS[p] as readonly string[]).includes(role));
 
 export const ROLE_LABEL: Record<StaffRole, string> = { admin: 'Administrador', gerente: 'Gerente', vendedor: 'Vendas', recepcao: 'Recepção' };

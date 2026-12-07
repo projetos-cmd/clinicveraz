@@ -179,9 +179,13 @@ function gaveta() {
   const opera = pode('operar_agenda');
   const acoes = [];
   if (opera && a.status === 'confirmed') acoes.push('<button class="btn" data-status="in_service">Fazer check-in</button>', '<button class="btn sec" data-status="no_show">Marcar falta</button>');
-  if (opera && a.status === 'in_service') acoes.push('<button class="btn" data-status="completed">Concluir atendimento</button>');
+  if (opera && a.status === 'in_service') {
+    if (!s.profs) carregarProfs();
+    acoes.push(`<label class="campo" style="min-width:220px">Quem aplicou <span class="sub">(opcional)</span><select id="quem-aplicou"><option value="">Não informar</option>${(s.profs || []).map((p) => `<option value="${p.id}">${esc(p.name.replace(/ \(dev\)$/, ''))}</option>`).join('')}</select></label>`,
+      '<button class="btn" data-status="completed">Concluir atendimento</button>');
+  }
   if (opera && a.status === 'hold') acoes.push('<button class="btn perigo" data-status="canceled">Cancelar reserva não paga</button>');
-  const pag = a.credit_used_cents && !a.payment_at_clinic ? 'Crédito' : a.payment_at_clinic ? 'Na clínica' : a.payment_status === 'approved' ? 'Pix pago' : a.payment_status === 'refunded' ? 'Estornado' : a.payment_status === 'pending' ? 'Pix aguardando' : a.payment_status || '—';
+  const pag = a.credit_used_cents && !a.payment_at_clinic ? 'Crédito' : a.payment_at_clinic ? 'Na clínica' : a.payment_status === 'approved' ? 'Pix pago' : a.payment_status === 'refunded' ? 'Estornado' : a.payment_status === 'partially_refunded' ? 'Pix pago (estorno parcial)' : a.payment_status === 'pending' ? 'Pix aguardando' : a.payment_status || '—';
   return `<div class="gaveta" data-fechar="1"><div role="dialog" aria-modal="true" aria-label="Detalhes da reserva">
     <div class="cabeca"><h3>${esc(a.customer_name)}</h3><button class="btn sec mini" data-fechar="1">Fechar</button></div>
     <span class="st ${a.status}">${STATUS[a.status]}</span>
@@ -193,7 +197,9 @@ function gaveta() {
       ${a.beneficiary_name ? `<div><span>Presente para</span><span>${esc(a.beneficiary_name)} · ${esc(telBonito(a.beneficiary_phone_e164))}</span></div>` : ''}
       <div><span>WhatsApp</span><span><a href="https://wa.me/${esc(a.customer_phone.replace('+', ''))}" target="_blank" rel="noopener">${esc(telBonito(a.customer_phone))}</a></span></div>
       ${a.customer_email ? `<div><span>E-mail</span><span>${esc(a.customer_email)}</span></div>` : ''}
-      <div><span>Valor</span><span>${brl(a.price_cents)}</span></div>
+      <div><span>Valor</span><span>${brl(a.price_cents)}${a.discount_cents ? ` <span class="sub">(tabela ${brl(a.list_price_cents)}, desconto ${brl(a.discount_cents)} por ${esc(a.discount_by || '—')}: ${esc(a.discount_reason || '')})</span>` : ''}</span></div>
+      ${a.paid_cents && a.paid_cents !== a.price_cents && !a.payment_at_clinic ? `<div><span>Pago no Pix</span><span>${brl(a.paid_cents)}</span></div>` : ''}
+      ${(a.removed_items || []).map((i) => `<div><span>Retirado</span><span>${esc(i.name)} · ${brl(i.value_cents)} · ${{ estorno: 'estorno no Pix', credito: 'virou crédito', sem_valor: 'abatido do valor' }[i.outcome]} · ${esc(i.by || '')} (${esc(i.reason || '')})</span></div>`).join('')}
       <div><span>Pagamento</span><span>${esc(pag)}</span></div>
       <div><span>Origem</span><span>${a.booked_by ? 'Equipe · ' + esc(a.booked_by) : 'Site'}</span></div>
       ${a.notes ? `<div><span>Observação</span><span>${esc(a.notes)}</span></div>` : ''}
@@ -202,9 +208,34 @@ function gaveta() {
       ${a.last_contact ? `<div><span>Último contato</span><span>${RESULTADOS[a.last_contact.outcome]} · ${esc(MOTIVOS[a.last_contact.reason])} · ${esc(a.last_contact.by)}</span></div>` : ''}
     </div>
     ${acoes.length ? `<div class="acoes">${acoes.join('')}</div>` : ''}
+    ${pode('remover_item') && a.status === 'confirmed' && (a.items || []).length > 1 ? painelRetirar(a) : ''}
     ${opera && a.status === 'confirmed' ? painelRetencao(a) : ''}
 
   </div></div>`;
+}
+
+async function carregarProfs() {
+  s.profs = [];
+  try { s.profs = (await api('/staff/professionals')).data; render(); } catch { /* opcional */ }
+}
+
+// ---------------------------------------------------------------- retirar procedimento (gerente+)
+function painelRetirar(a) {
+  const r = s.tirar && s.tirar.id === a.id ? s.tirar : null;
+  if (!r) return `<div class="cartao" style="display:grid;gap:8px;background:var(--fundo)"><b>A cliente quer tirar um procedimento da visita?</b>
+    <div class="sub">Só gerência. O valor do item volta com o mesmo desconto da visita.</div>
+    <button class="btn sec" data-tirar="abrir">Retirar procedimento</button></div>`;
+  const pagoPix = (a.paid_cents || 0) > 0, pagoCredito = !pagoPix && a.credit_used_cents;
+  const opcoes = pagoPix ? [['credito', 'Virar crédito'], ['estorno', 'Estornar no Pix']] : pagoCredito ? [['credito', 'Virar crédito']] : [['sem_valor', 'Abater do valor a pagar']];
+  if (!opcoes.some(([k]) => k === r.outcome)) r.outcome = opcoes[0][0];
+  return `<div class="cartao" style="display:grid;gap:12px;background:var(--fundo)">
+    <b>Retirar procedimento</b>
+    <div class="grupo" role="group" aria-label="Procedimento" style="flex-wrap:wrap">${a.items.map((i) => `<button data-tiritem="${i.id}" aria-pressed="${r.item === i.id}">${esc(i.name)} · ${i.quantity} ${esc(i.unit_label)} · ${brl(i.total_cents)}</button>`).join('')}</div>
+    <div class="grupo" role="group" aria-label="O que fazer com o valor">${opcoes.map(([k, v]) => `<button data-tirout="${k}" aria-pressed="${r.outcome === k}">${v}</button>`).join('')}</div>
+    <label class="campo">Motivo<input type="text" data-tircampo="reason" maxlength="300" value="${esc(r.reason || '')}" placeholder="Ex.: decidiu fazer só o ácido"></label>
+    <div class="sub">Prefira crédito: mantém o valor na casa. Estorno devolve pelo mesmo Pix.</div>
+    <div class="acoes"><button class="btn ${r.outcome === 'estorno' ? 'perigo' : ''}" data-tirar="confirmar" ${r.item && (r.reason || '').trim().length >= 3 ? '' : 'disabled'}>Confirmar</button><button class="btn sec" data-tirar="fechar">Voltar</button></div>
+  </div>`;
 }
 
 // ---------------------------------------------------------------- retenção (pedido de cancelar/remarcar pelo WhatsApp)
@@ -295,7 +326,7 @@ function telaReservar() {
       <h2>${esc(a.customer_name)}</h2>
       <div class="linhas"><div><span>Quando</span><span>${cap(fmt(a.starts_at, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${hora(a.starts_at)}</span></div>
       <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div>
-      <div><span>Valor</span><span>${brl(a.price_cents)} · paga na clínica</span></div></div>
+      <div><span>Valor</span><span>${brl(a.price_cents)} · paga na clínica${a.discount_cents ? ` (desconto de ${brl(a.discount_cents)})` : ''}</span></div></div>
       <div class="acoes"><button class="btn" data-acao="nova-reserva">Fazer outra reserva</button>${pode('agenda') ? '<button class="btn sec" data-aba="agenda">Ver na agenda</button>' : ''}</div></div>`;
   }
   const dias = [...Array(21)].map((_, i) => somaDias(hoje(), i));
@@ -318,12 +349,22 @@ function telaReservar() {
       <label class="campo">WhatsApp<input type="tel" name="phone" placeholder="(11) 98765-4321" required inputmode="numeric"></label>
       <label class="campo">E-mail <span class="sub">(opcional)</span><input type="email" name="email"></label>
       ${rv.creditos?.length ? `<label class="campo">Crédito da cliente<select name="credit_id"><option value="">Não usar crédito</option>${rv.creditos.map((c) => `<option value="${c.id}">Usar ${brl(c.amount_cents)} (${esc(c.origin_service)}, de ${fmt(c.created_at, { day: '2-digit', month: '2-digit' })})</option>`).join('')}</select></label>` : ''}
-      <label class="campo">Valor combinado<input type="text" name="price" inputmode="decimal" value="${serv ? ((serv.price_cents * (rv.qtd || serv.min_qty)) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : ''}"></label>
+      ${campoDesconto(serv ? serv.price_cents * (rv.qtd || serv.min_qty) : 0)}
       <label class="campo">Observação <span class="sub">(opcional)</span><textarea name="notes" maxlength="500" placeholder="Ex.: fechou pelo Instagram, paga no cartão na clínica"></textarea></label>
       <label class="check"><input type="checkbox" name="consent" required> A cliente autorizou o uso dos dados para o atendimento</label>
       <button class="btn" type="submit" ${rv.slot ? '' : 'disabled'}>${rv.slot ? `Confirmar · ${hora(rv.slot.starts_at)}` : 'Escolha um horário'}</button>
     </form>
   </div>`;
+}
+
+function campoDesconto(total) {
+  const cap = s.me?.discount_cap_pct;
+  const linhaTotal = `<div class="linhas"><div><span>Valor de tabela</span><span>${total ? brl(total) : '—'}</span></div></div>`;
+  if (cap === 0) return `${linhaTotal}<div class="sub">Seu cargo não dá desconto. Se precisar, chame a gerência.</div>`;
+  const lim = cap == null ? 'sem limite' : `até ${cap}%${total ? ` (${brl(Math.floor((total * cap) / 100))})` : ''}`;
+  return `${linhaTotal}
+    <div class="grade"><label class="campo">Desconto em R$ <span class="sub">(${lim})</span><input type="text" name="discount" inputmode="decimal" placeholder="0,00"></label>
+    <label class="campo" style="grid-column:span 2">Motivo do desconto <span class="sub">(obrigatório se houver)</span><input type="text" name="discount_reason" maxlength="300" placeholder="Ex.: campanha de inauguração"></label></div>`;
 }
 
 // ---------------------------------------------------------------- procedimentos
@@ -489,12 +530,28 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.modo) { s.ag.modo = b.dataset.modo; s.ag.resp = null; return render(); }
   if (b.dataset.nav !== undefined) { const n = Number(b.dataset.nav); s.ag.dia = n === 0 ? hoje() : somaDias(s.ag.dia || hoje(), n * (s.ag.modo === 'semana' ? 7 : 1)); s.ag.resp = null; return render(); }
   if (b.dataset.abrirDia) { s.ag.dia = b.dataset.abrirDia; s.ag.modo = 'dia'; s.ag.resp = null; return render(); }
-  if (b.dataset.ver) { s.ag.sel = b.dataset.ver; s.ret = null; return render(); }
+  if (b.dataset.ver) { s.ag.sel = b.dataset.ver; s.ret = null; s.tirar = null; return render(); }
+  if (b.dataset.tiritem) { s.tirar.item = b.dataset.tiritem; return render(); }
+  if (b.dataset.tirout) { s.tirar.outcome = b.dataset.tirout; return render(); }
+  if (b.dataset.tirar === 'abrir') { s.tirar = { id: s.ag.sel }; return render(); }
+  if (b.dataset.tirar === 'fechar') { s.tirar = null; return render(); }
+  if (b.dataset.tirar === 'confirmar') {
+    const r = s.tirar, a = s.ag.resp.data.find((x) => x.id === r.id), it = a.items.find((i) => i.id === r.item);
+    const txt = { credito: 'vira crédito da cliente', estorno: 'é devolvido pelo Pix', sem_valor: 'sai do valor a pagar' }[r.outcome];
+    if (!confirm(`Retirar ${it.name} da visita? O valor ${txt}.`)) return;
+    try {
+      const x = await api(`/staff/appointments/${r.id}/items/${r.item}/remove`, { method: 'POST', body: { outcome: r.outcome, reason: r.reason.trim() } });
+      aviso(`Retirado. ${brl(x.value_cents)} ${txt}.`); s.tirar = null;
+      const i = s.ag.resp.data.findIndex((y) => y.id === r.id); s.ag.resp.data[i] = x.appointment; render();
+    } catch (e) { aviso(e.message); }
+    return;
+  }
   if (b.dataset.status) {
     const st = b.dataset.status; let reason;
     if (st === 'canceled') { reason = prompt('Motivo do cancelamento (opcional):', ''); if (reason === null) return; }
     if (st === 'no_show' && !confirm('Marcar que a cliente faltou?')) return;
-    try { const r = await api(`/staff/appointments/${s.ag.sel}/status`, { method: 'POST', body: { status: st, reason: reason || undefined } });
+    const prof = st === 'completed' ? document.getElementById('quem-aplicou')?.value || undefined : undefined;
+    try { const r = await api(`/staff/appointments/${s.ag.sel}/status`, { method: 'POST', body: { status: st, reason: reason || undefined, professional_id: prof } });
       aviso(st === 'canceled' ? (r.refund ? 'Cancelada. Pix devolvido à cliente.' : 'Reserva cancelada.') : 'Status atualizado.');
       const i = s.ag.resp.data.findIndex((x) => x.id === s.ag.sel); s.ag.resp.data[i] = r.appointment; render();
     } catch (e) { aviso(e.message); }
@@ -560,6 +617,15 @@ document.addEventListener('click', async (ev) => {
   }
 });
 
+document.addEventListener('input', (ev) => {
+  const t = ev.target;
+  if (t.dataset.tircampo && s.tirar) {
+    s.tirar[t.dataset.tircampo] = t.value;
+    const bt = document.querySelector('[data-tirar="confirmar"]');
+    if (bt) bt.disabled = !(s.tirar.item && t.value.trim().length >= 3);
+  }
+});
+
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
   if (t.dataset.acao === 'cancelados') { s.ag.cancelados = t.checked; return render(); }
@@ -600,14 +666,16 @@ document.addEventListener('submit', async (ev) => {
       s.token = r.access_token; mem.set('token', s.token); s.me = r.user; s.erro = null; s.ag.resp = null; return render();
     }
     if (f.id === 'f-reserva') {
-      const phone = telE164(d.phone), price = parseBRL(d.price);
+      const phone = telE164(d.phone), desc = d.discount?.trim() ? parseBRL(d.discount) : 0;
       if (d.name.trim().length < 2) throw new Error('Informe o nome da cliente.');
       if (!phone) throw new Error('WhatsApp com DDD, 11 dígitos.');
-      if (!Number.isFinite(price)) throw new Error('Valor inválido.');
+      if (!Number.isFinite(desc) || desc < 0) throw new Error('Desconto inválido.');
+      if (desc > 0 && (d.discount_reason || '').trim().length < 3) throw new Error('Informe o motivo do desconto.');
       if (!d.consent) throw new Error('Confirme a autorização de uso dos dados.');
       const r = await api('/staff/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
         service_id: s.rv.serviceId, quantity: Number(s.rv.qtd) || undefined, starts_at: s.rv.slot.starts_at,
-        customer: { name: d.name.trim(), phone_e164: phone, email: d.email.trim() || undefined }, price_cents: price, notes: d.notes.trim() || undefined, credit_id: d.credit_id || undefined,
+        customer: { name: d.name.trim(), phone_e164: phone, email: d.email.trim() || undefined },
+        discount: desc > 0 ? { cents: desc, reason: d.discount_reason.trim() } : undefined, notes: d.notes.trim() || undefined, credit_id: d.credit_id || undefined,
       } });
       s.rv.feito = r; s.ag.resp = null; aviso('Reserva confirmada na agenda.'); return render();
     }

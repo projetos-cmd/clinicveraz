@@ -105,6 +105,18 @@ describe('MercadoPagoProvider (API de Orders)', () => {
     expect(r).toEqual({ providerRef: 'REF01', status: 'approved' });
   });
 
+  it('estorno parcial: busca a transação de pagamento e manda só o valor', async () => {
+    const { http, calls } = fakeHttp([
+      { status: 200, body: { id: 'ORD01TESTE', status: 'processed', transactions: { payments: [{ id: 'PAY01', amount: '470.00' }] } } },
+      { status: 201, body: { id: 'ORD01TESTE', status: 'processed', status_detail: 'partially_refunded', transactions: { refunds: [{ id: 'REF02', amount: '200.00', status: 'processed' }] } } },
+    ]);
+    const r = await new MercadoPagoProvider('t', http, 'https://mp.test').refund('ORD01TESTE', 20000, { partial: true, key: 'refund:item:1' });
+    expect(calls[0].url).toBe('https://mp.test/v1/orders/ORD01TESTE');
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ transactions: [{ id: 'PAY01', amount: '200.00' }] });
+    expect((calls[1].init.headers as Record<string, string>)['X-Idempotency-Key']).toBe('refund:item:1');
+    expect(r).toEqual({ providerRef: 'REF02', status: 'approved' });
+  });
+
   it('consulta status e não quebra se o cancelamento for recusado', async () => {
     const { http, calls } = fakeHttp([
       { status: 200, body: { id: 'ORD01TESTE', status: 'processed', status_detail: 'accredited' } },
