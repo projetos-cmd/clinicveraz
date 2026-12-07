@@ -1,3 +1,4 @@
+import compression from 'compression';
 import 'reflect-metadata';
 import { Controller, Get, Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -32,6 +33,8 @@ export class AppModule {}
 export async function createApp() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   app.setGlobalPrefix('v1');
+  // Compacta respostas (a agenda de 30 dias cai de ~125 KB para ~6 KB): pesa muito no 4G.
+  app.use(compression({ threshold: 1024 }));
   // Site da cliente (F2) servido pela própria API: mesmo endereço, sem CORS.
   const root = join(__dirname, '..');
   app.useStaticAssets(join(root, 'brand'), { prefix: '/brand/', maxAge: '1d' });

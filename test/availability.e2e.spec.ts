@@ -174,6 +174,7 @@ describe('Site da cliente', () => {
     expect(html).toContain('Radiance');
     expect(html).not.toMatch(/veraz/i);
     expect((await fetch(root + '/app.js')).status).toBe(200);
+    expect((await fetch(root + '/app.js', { headers: { 'accept-encoding': 'gzip' } })).headers.get('content-encoding')).toBe('gzip'); // compacta no 4G
     expect(await (await fetch(root + '/marca.js')).text()).toContain("nome: 'Radiance'");
     const logo = await fetch(root + '/brand/marca-icone.svg');
     expect(logo.status).toBe(200);
