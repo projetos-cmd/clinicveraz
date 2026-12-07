@@ -45,6 +45,10 @@ Parameters:
     Type: String
     Default: codigo_verificacao
     Description: Nome do modelo de autenticação aprovado pela Meta.
+  WhatsappRegion:
+    Type: String
+    Default: sa-east-1
+    Description: Região onde a conta do WhatsApp está ligada na AWS (uma só para staging e produção).
   BrandName:
     Type: String
     Default: Radiance
@@ -270,6 +274,7 @@ Resources:
             - { Name: MESSAGING_PROVIDER, Value: !Ref MessagingProvider }
             - { Name: WHATSAPP_PHONE_NUMBER_ID, Value: !Ref WhatsappPhoneNumberId }
             - { Name: WHATSAPP_OTP_TEMPLATE, Value: !Ref WhatsappOtpTemplate }
+            - { Name: WHATSAPP_REGION, Value: !Ref WhatsappRegion }
             - { Name: BRAND_NAME, Value: !Ref BrandName }
           Secrets:
             - Name: DB_PASSWORD

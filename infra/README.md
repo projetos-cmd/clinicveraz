@@ -50,7 +50,8 @@ com `fake` (padrão no staging) o código aparece na tela.
 Antes de ligar:
 1. Conta empresarial da Meta no CNPJ que opera a Radiance, com a empresa verificada.
 2. Console da AWS → End User Messaging Social → Vincular conta comercial: o cadastro da Meta abre numa janela e
-   liga a conta do WhatsApp Business (WABA) e o número à conta da AWS. Na mesma região da pilha.
+   liga a conta do WhatsApp Business (WABA) e o número à conta da AWS. Ligar uma vez só, em **sa-east-1** (São Paulo):
+   o número fica em uma conta do WhatsApp por vez, e staging e produção usam essa mesma ligação (`WhatsappRegion`).
 3. Modelo de autenticação `codigo_verificacao` em português (pt_BR), com botão "copiar código", aprovado pela Meta.
 4. Copiar o id do número (phone-number-id-...) para o parâmetro `WhatsappPhoneNumberId`.
 

@@ -63,7 +63,8 @@ export class AwsWhatsAppProvider implements MessagingProvider {
   readonly name = 'aws_whatsapp';
   private readonly log = new Logger('AwsWhatsApp');
 
-  constructor(private readonly client: WhatsAppClient = new SocialMessagingClient({})) {
+  // A conta do WhatsApp fica ligada numa região só (sa-east-1, a da produção); o staging em outra região chama essa.
+  constructor(private readonly client: WhatsAppClient = new SocialMessagingClient(process.env.WHATSAPP_REGION ? { region: process.env.WHATSAPP_REGION } : {})) {
     if (!process.env.WHATSAPP_PHONE_NUMBER_ID) throw new Error('WHATSAPP_PHONE_NUMBER_ID não configurado');
   }
 
