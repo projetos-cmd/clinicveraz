@@ -20,9 +20,9 @@ const LeadInput = z.object({
   utm: z.record(z.string(), z.string()).optional(),
 });
 
-// Só celular brasileiro: evita custo de SMS para números estrangeiros ou fixos (fraude de envio em massa).
+// Só celular brasileiro: evita custo de mensagem para números estrangeiros ou fixos (fraude de envio em massa).
 const CELULAR_BR = z.string().regex(/^\+55[1-9][0-9]9[0-9]{8}$/, 'celular brasileiro com DDD, no formato +5511999990000');
-const OtpSend = z.object({ phone_e164: CELULAR_BR, channel: z.enum(['whatsapp', 'sms']).default('sms') });
+const OtpSend = z.object({ phone_e164: CELULAR_BR, channel: z.enum(['whatsapp', 'sms']).default('whatsapp') });
 const OtpVerify = z.object({ phone_e164: PHONE, code: z.string().regex(/^[0-9]{6}$/) });
 
 const OTP_TTL_MIN = 10;

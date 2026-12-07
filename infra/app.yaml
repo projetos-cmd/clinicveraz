@@ -34,17 +34,17 @@ Parameters:
     Description: E-mail do primeiro administrador do painel da equipe.
   MessagingProvider:
     Type: String
-    AllowedValues: [fake, aws_sms]
+    AllowedValues: [fake, aws_whatsapp]
     Default: fake
-    Description: Envio do código de verificação (fake = simulado, código na tela; aws_sms = SMS real).
-  SmsOrigination:
+    Description: Envio do código (fake = simulado, código na tela; aws_whatsapp = WhatsApp real pela AWS).
+  WhatsappPhoneNumberId:
     Type: String
     Default: ""
-    Description: Remetente do SMS (sender ID ou número). Vazio = a AWS escolhe.
-  SmsMaxPrice:
+    Description: Id do número no AWS End User Messaging Social (phone-number-id-...). Obrigatório com aws_whatsapp.
+  WhatsappOtpTemplate:
     Type: String
-    Default: ""
-    Description: Teto de preço por SMS em USD (vazio = sem teto por mensagem; o limite mensal fica no console).
+    Default: codigo_verificacao
+    Description: Nome do modelo de autenticação aprovado pela Meta.
   BrandName:
     Type: String
     Default: Radiance
@@ -52,7 +52,7 @@ Parameters:
 Conditions:
   IsProd: !Equals [!Ref Env, production]
   HasMp: !Not [!Equals [!Ref MpAccessTokenSecretArn, ""]]
-  HasSms: !Equals [!Ref MessagingProvider, aws_sms]
+  HasWhatsapp: !Equals [!Ref MessagingProvider, aws_whatsapp]
 
 Resources:
   # ---------------------------------------------------------------- Rede
@@ -228,13 +228,13 @@ Resources:
             Action: sts:AssumeRole
       Policies:
         - !If
-          - HasSms
-          - PolicyName: send-otp-sms
+          - HasWhatsapp
+          - PolicyName: send-whatsapp
             PolicyDocument:
               Version: "2012-10-17"
               Statement:
                 - Effect: Allow
-                  Action: sms-voice:SendTextMessage
+                  Action: social-messaging:SendWhatsAppMessage
                   Resource: "*"
           - !Ref AWS::NoValue
 
@@ -268,8 +268,8 @@ Resources:
             - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
             - { Name: ADMIN_EMAIL, Value: !Ref AdminEmail }
             - { Name: MESSAGING_PROVIDER, Value: !Ref MessagingProvider }
-            - { Name: SMS_ORIGINATION, Value: !Ref SmsOrigination }
-            - { Name: SMS_MAX_PRICE, Value: !Ref SmsMaxPrice }
+            - { Name: WHATSAPP_PHONE_NUMBER_ID, Value: !Ref WhatsappPhoneNumberId }
+            - { Name: WHATSAPP_OTP_TEMPLATE, Value: !Ref WhatsappOtpTemplate }
             - { Name: BRAND_NAME, Value: !Ref BrandName }
           Secrets:
             - Name: DB_PASSWORD

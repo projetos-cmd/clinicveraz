@@ -39,15 +39,19 @@ Publicação: `.github/workflows/deploy-staging.yml` roda sozinho depois que o C
 Custo-alvo do staging: ~US$ 45–60/mês (sem NAT Gateway; 1 tarefa Fargate 0,25 vCPU; banco t4g.micro).
 O staging usa só dados fictícios e HTTP sem domínio; HTTPS e domínio entram com a produção.
 
-## Código de verificação por SMS
+## Código de verificação pelo WhatsApp (Meta pela AWS)
 
-O app manda o código de 6 dígitos por SMS pela AWS End User Messaging (sms-voice v2), com o papel da tarefa no ECS: sem chave no código.
-Liga-se com o parâmetro `MessagingProvider=aws_sms` na pilha `clinicveraz-<env>`; com `fake` (padrão no staging) o código aparece na tela.
+O código de 6 dígitos sai por um modelo de autenticação do WhatsApp, enviado pela AWS End User Messaging Social
+com o papel da tarefa no ECS (sem chave no código). A cobrança da Meta vem na fatura da AWS.
 
-Antes de ligar, no console da AWS, na região da pilha (`us-east-2` staging; `sa-east-1` produção):
-1. **Sandbox**: conta nova só manda SMS para até 10 números verificados. Para testar, verifique o seu celular em
-   End User Messaging → SMS → Destinos verificados. Para produção, peça *SMS Production Access* (Service Quotas / Support).
-2. **Limite de gasto mensal**: o padrão é US$ 1,00. Peça um teto compatível com o volume (Support → Service limit increase).
-3. Opcional: `SmsMaxPrice` (USD por mensagem) e `SmsOrigination` (remetente registrado).
+Liga-se na pilha `clinicveraz-<env>` com `MessagingProvider=aws_whatsapp` e `WhatsappPhoneNumberId=phone-number-id-...`;
+com `fake` (padrão no staging) o código aparece na tela.
+
+Antes de ligar:
+1. Conta empresarial da Meta no CNPJ que opera a Radiance, com a empresa verificada.
+2. Console da AWS → End User Messaging Social → Vincular conta comercial: o cadastro da Meta abre numa janela e
+   liga a conta do WhatsApp Business (WABA) e o número à conta da AWS. Na mesma região da pilha.
+3. Modelo de autenticação `codigo_verificacao` em português (pt_BR), com botão "copiar código", aprovado pela Meta.
+4. Copiar o id do número (phone-number-id-...) para o parâmetro `WhatsappPhoneNumberId`.
 
 O endpoint `/v1/otp` só aceita celular brasileiro (+55, DDD, 9 dígitos) e no máximo 5 códigos por número por hora.

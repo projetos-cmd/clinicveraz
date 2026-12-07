@@ -1,34 +1,40 @@
-import { describe, expect, it, afterEach } from 'vitest';
-import { AwsSmsProvider, messagingFromEnv, FakeMessagingProvider, otpText } from '../src/messaging/messaging';
+import { describe, expect, it, afterEach, beforeEach } from 'vitest';
+import { AwsWhatsAppProvider, messagingFromEnv, FakeMessagingProvider, otpTemplatePayload } from '../src/messaging/messaging';
 
-describe('SMS do código (AWS End User Messaging)', () => {
-  afterEach(() => { delete process.env.SMS_ORIGINATION; delete process.env.SMS_MAX_PRICE; delete process.env.MESSAGING_PROVIDER; delete process.env.BRAND_NAME; });
+describe('Código pelo WhatsApp (AWS End User Messaging Social)', () => {
+  beforeEach(() => { process.env.WHATSAPP_PHONE_NUMBER_ID = 'phone-number-id-abc'; });
+  afterEach(() => { for (const k of ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_OTP_TEMPLATE', 'WHATSAPP_TEMPLATE_LANG', 'META_API_VERSION', 'MESSAGING_PROVIDER']) delete process.env[k]; });
 
-  it('manda SMS transacional com o texto curto da marca, sem link', async () => {
+  it('manda o modelo de autenticação com o código no texto e no botão copiar', async () => {
     const sent: any[] = [];
-    process.env.SMS_MAX_PRICE = '0.10';
-    const p = new AwsSmsProvider({ send: async (cmd: any) => { sent.push(cmd.input); return { MessageId: 'm-1' }; } });
-    expect(await p.sendOtp('+5511987654321', '123456', 'whatsapp')).toBe('sms');
-    expect(sent[0]).toMatchObject({ DestinationPhoneNumber: '+5511987654321', MessageType: 'TRANSACTIONAL', MaxPrice: '0.10', MessageBody: 'Radiance: seu codigo e 123456. Vale por 10 minutos. Nao compartilhe com ninguem.' });
-    expect(sent[0].OriginationIdentity).toBeUndefined();
-    expect(otpText('1')).not.toMatch(/https?:/);
-    expect(sent[0].MessageBody.length).toBeLessThanOrEqual(160);
+    const p = new AwsWhatsAppProvider({ send: async (cmd: any) => { sent.push(cmd.input); return { messageId: 'w-1' }; } });
+    expect(await p.sendOtp('+5511987654321', '123456', 'sms')).toBe('whatsapp');
+    expect(sent[0]).toMatchObject({ originationPhoneNumberId: 'phone-number-id-abc', metaApiVersion: 'v20.0' });
+    const body = JSON.parse(new TextDecoder().decode(sent[0].message));
+    expect(body).toEqual(otpTemplatePayload('+5511987654321', '123456', 'codigo_verificacao', 'pt_BR'));
+    expect(body).toMatchObject({ messaging_product: 'whatsapp', to: '5511987654321', type: 'template', template: { name: 'codigo_verificacao', language: { code: 'pt_BR' } } });
+    expect(body.template.components).toEqual([
+      { type: 'body', parameters: [{ type: 'text', text: '123456' }] },
+      { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: '123456' }] },
+    ]);
   });
 
-  it('usa o remetente configurado e o nome da marca do ambiente', async () => {
+  it('usa o modelo e a versão configurados', async () => {
     const sent: any[] = [];
-    process.env.SMS_ORIGINATION = 'Radiance';
-    process.env.BRAND_NAME = 'Outra';
-    await new AwsSmsProvider({ send: async (cmd: any) => { sent.push(cmd.input); return {}; } }).sendOtp('+5511987654321', '000111', 'sms');
-    expect(sent[0]).toMatchObject({ OriginationIdentity: 'Radiance' });
-    expect(sent[0].MessageBody.startsWith('Outra:')).toBe(true);
+    process.env.WHATSAPP_OTP_TEMPLATE = 'radiance_codigo';
+    process.env.META_API_VERSION = 'v21.0';
+    await new AwsWhatsAppProvider({ send: async (cmd: any) => { sent.push(cmd.input); return {}; } }).sendOtp('+5511987654321', '000111', 'whatsapp');
+    expect(sent[0].metaApiVersion).toBe('v21.0');
+    expect(JSON.parse(new TextDecoder().decode(sent[0].message)).template.name).toBe('radiance_codigo');
   });
 
-  it('escolhe o provedor pelo ambiente; desconhecido falha ao subir', () => {
+  it('sem o número configurado, não sobe; provedor escolhido pelo ambiente', () => {
     expect(messagingFromEnv()).toBeInstanceOf(FakeMessagingProvider);
+    process.env.MESSAGING_PROVIDER = 'aws_whatsapp';
+    expect(messagingFromEnv()).toBeInstanceOf(AwsWhatsAppProvider);
+    delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+    expect(() => messagingFromEnv()).toThrow(/WHATSAPP_PHONE_NUMBER_ID/);
     process.env.MESSAGING_PROVIDER = 'aws_sms';
-    expect(messagingFromEnv()).toBeInstanceOf(AwsSmsProvider);
-    process.env.MESSAGING_PROVIDER = 'pombo';
     expect(() => messagingFromEnv()).toThrow(/desconhecido/);
   });
 });
