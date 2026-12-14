@@ -78,7 +78,7 @@ export class StaffAuthController {
     return {
       id: u.id, name: u.name, email: u.email, role: u.role, role_label: ROLE_LABEL[u.role], permissions: permissionsOf(u.role),
       discount_cap_pct: DISCOUNT_CAP[u.role], clinics, clinic_ids: u.clinic_ids ?? [], only_own_bookings: onlyOwnBookings(u),
-      features: { financeiro: process.env.FINANCEIRO !== 'off' },
+      features: { financeiro: process.env.FINANCEIRO !== 'off', site: process.env.PUBLIC_SITE !== 'off' },
     };
   }
 
@@ -108,10 +108,10 @@ export class StaffAuthController {
 const ServiceInput = z.object({
   name: z.string().trim().min(2).max(120),
   category: z.string().trim().min(2).max(40).default('estetica'),
-  duration_min: z.number().int().min(5).max(600),
+  duration_min: z.number().int().min(5).max(600).default(30),
   buffer_before_min: z.number().int().min(0).max(120).default(0),
   buffer_after_min: z.number().int().min(0).max(120).default(0),
-  price_cents: z.number().int().min(0).max(100_000_00),
+  price_cents: z.number().int().min(0).max(100_000_00).default(0), // uso interno: sem valor
   bookable_online: z.boolean().default(false),
   requires_anamnesis: z.boolean().default(true),
   capacity_per_block: z.number().int().min(1).max(50).default(3),

@@ -123,3 +123,4 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--acao); bord
 .uni-sel { margin: 0 6px 14px; color: var(--claro); font-size: 13px; }
 .uni-sel select { width: 100%; margin-top: 4px; }
 .uni-sel select { color: var(--texto); background: var(--branco); }
+[hidden] { display: none !important; }

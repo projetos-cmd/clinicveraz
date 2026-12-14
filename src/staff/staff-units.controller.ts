@@ -15,15 +15,30 @@ const Hours = z
   .refine((h) => h.every((x) => x.end > x.start), 'fim do período deve ser depois do início')
   .refine((h) => new Set(h.map((x) => `${x.weekday}-${x.period}`)).size === h.length, 'período repetido no mesmo dia');
 
+/** "Penha Centro" → "penha-centro" (sem acento, só letras, números e hífen). */
+export const slugify = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'unidade';
+
+/** Aceita o WhatsApp como a pessoa digitar: (11) 91962-6530, 11919626530, +55 11 91962-6530. Vazio = sem WhatsApp. */
+const WHATS = z.preprocess((v) => {
+  if (v === null || v === undefined || String(v).trim() === '') return null;
+  const s = String(v).trim();
+  const d = s.replace(/\D/g, '');
+  if (s.startsWith('+')) return `+${d}`;
+  if (d.length === 10 || d.length === 11) return `+55${d}`;
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) return `+${d}`;
+  return `+${d}`;
+}, z.string().regex(/^\+[1-9][0-9]{7,14}$/, 'WhatsApp inválido: use DDD e número, ex.: (11) 91962-6530').nullable());
+
 const UnitInput = z.object({
   name: z.string().trim().min(2).max(80),
   slug: z
     .string()
     .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'endereço curto: letras minúsculas, números e hífen'),
+    .transform((s) => slugify(s))
+    .optional(),
   address: z.string().trim().max(200).nullable().optional(),
-  whatsapp_e164: z.string().regex(/^\+[1-9][0-9]{7,14}$/, 'WhatsApp no formato +5511999990000'),
+  whatsapp_e164: WHATS.optional(),
   unit_capacity_per_block: z.number().int().min(1).max(50).default(2),
   min_lead_minutes: z.number().int().min(0).max(2880).default(60),
   booking_horizon_days: z.number().int().min(1).max(180).default(30),
@@ -91,6 +106,11 @@ export class StaffUnitsController {
   @Requires('unidades')
   async create(@Staff() u: StaffUser, @Body() body: unknown) {
     const b = parse(UnitInput, body);
+    // Endereço curto: o digitado ou o nome; se já existir, ganha -2, -3...
+    const want = b.slug || slugify(b.name);
+    const taken = new Set((await this.db.query<{ slug: string }>(`SELECT slug FROM clinic WHERE slug = $1 OR slug LIKE $1 || '-%'`, [want])).map((x) => x.slug));
+    let slug = want;
+    for (let n = 2; taken.has(slug); n++) slug = `${want}-${n}`;
     // A nova unidade herda a política de cancelamento e as regras de pagamento da primeira.
     const base = (await this.db.query<any>(`SELECT * FROM clinic WHERE organization_id = $1 ORDER BY created_at LIMIT 1`, [u.organization_id]))[0];
     try {
@@ -102,7 +122,7 @@ export class StaffUnitsController {
                                  rt_name, rt_registry, active)
              VALUES ($1,$2,$3,$4,$5,'America/Sao_Paulo',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
             [
-              u.organization_id, b.name, b.slug, b.address ?? null, b.whatsapp_e164,
+              u.organization_id, b.name, slug, b.address ?? null, b.whatsapp_e164 ?? null,
               base?.deposit_pct ?? 100, base?.hold_ttl_minutes ?? 30, base?.refund_on_cancel ?? true,
               base?.cancel_policy_text ?? null, base?.cancel_policy_version ?? 1,
               b.unit_capacity_per_block, b.min_lead_minutes, b.booking_horizon_days, b.rt_name ?? null, b.rt_registry ?? null, b.active,
@@ -130,7 +150,7 @@ export class StaffUnitsController {
         await c.query(
           `UPDATE clinic SET name=$2, slug=$3, address=$4, whatsapp_e164=$5, unit_capacity_per_block=$6, min_lead_minutes=$7,
                   booking_horizon_days=$8, rt_name=$9, rt_registry=$10, active=$11, updated_at=now() WHERE id=$1`,
-          [id, b.name, b.slug, b.address ?? null, b.whatsapp_e164, b.unit_capacity_per_block, b.min_lead_minutes, b.booking_horizon_days, b.rt_name ?? null, b.rt_registry ?? null, b.active],
+          [id, b.name, b.slug || before.slug, b.address ?? null, b.whatsapp_e164 ?? null, b.unit_capacity_per_block, b.min_lead_minutes, b.booking_horizon_days, b.rt_name ?? null, b.rt_registry ?? null, b.active],
         );
         if ((body as any)?.hours) await this.writeHours(c, id, b.hours!);
         await audit(c, u, 'edit_unit', 'clinic', id, before, b);
