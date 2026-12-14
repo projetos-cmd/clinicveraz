@@ -1,7 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  VERAZ Agendamento - ambiente da API (rede, Postgres, ECS Fargate, balanceador).
-  Desenhado para menor custo: sem NAT Gateway, 1 tarefa, banco t4g.micro.
+  Agendamento - ambiente da API. Em transicao para servidor unico: uma maquina t4g.nano roda a API
+  e o Postgres juntos, atras do CloudFront (mesmo endereco https). Fase A: servidor novo ao lado do
+  antigo (balanceador, Fargate, RDS), com a origem do CloudFront escolhida por parametro.
+  Fase B (PR seguinte, depois da conferencia): remove balanceador, Fargate e RDS (com snapshot final).
 
 Parameters:
   Env:
@@ -43,9 +45,30 @@ Parameters:
     Default: "off"
     Description: Valores, descontos, pagamento e retenção no painel (off = só agenda, procedimento e unidade).
 
+  Origem:
+    Type: String
+    AllowedValues: [alb, servidor]
+    Default: alb
+    Description: Para onde o CloudFront manda as visitas (alb = estrutura antiga; servidor = servidor unico).
+  ServidorDominio:
+    Type: String
+    Default: ""
+    Description: Nome publico do servidor (ec2-...compute.amazonaws.com). A publicacao preenche.
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 arm64. Fixada na criacao para o servidor nunca ser trocado sem querer.
+  InstanceType:
+    Type: String
+    Default: t4g.nano
+    Description: t4g.nano (0,5 GB + 1 GB de swap) basta para a equipe interna; t4g.micro se precisar.
+  CloudFrontPrefixList:
+    Type: String
+    Description: Lista de enderecos do CloudFront (com.amazonaws.global.cloudfront.origin-facing).
+
 Conditions:
   IsProd: !Equals [!Ref Env, production]
   HasMp: !Not [!Equals [!Ref MpAccessTokenSecretArn, ""]]
+  UseServidor: !Equals [!Ref Origem, servidor]
 
 Resources:
   # ---------------------------------------------------------------- Rede
@@ -132,8 +155,9 @@ Resources:
 
   Database:
     Type: AWS::RDS::DBInstance
-    DeletionPolicy: !If [IsProd, Snapshot, Delete]
-    UpdateReplacePolicy: !If [IsProd, Snapshot, Delete]
+    # Snapshot final sempre: na fase B o banco antigo sai da pilha e fica so a copia.
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
     Properties:
       DBInstanceIdentifier: !Sub "clinicveraz-${Env}"
       Engine: postgres
@@ -317,7 +341,7 @@ Resources:
         PriceClass: PriceClass_All
         Origins:
           - Id: alb
-            DomainName: !GetAtt LoadBalancer.DNSName
+            DomainName: !If [UseServidor, !Ref ServidorDominio, !GetAtt LoadBalancer.DNSName]
             CustomOriginConfig:
               OriginProtocolPolicy: http-only
               HTTPPort: 80
@@ -338,7 +362,8 @@ Resources:
       ServiceName: api
       Cluster: !Ref Cluster
       LaunchType: FARGATE
-      DesiredCount: 1
+      # Depois que o CloudFront aponta para o servidor unico, o Fargate para (custo zero).
+      DesiredCount: !If [UseServidor, 0, 1]
       TaskDefinition: !Ref TaskDefinition
       HealthCheckGracePeriodSeconds: 90
       DeploymentConfiguration:
@@ -353,6 +378,124 @@ Resources:
       LoadBalancers:
         - { ContainerName: api, ContainerPort: 3000, TargetGroupArn: !Ref TargetGroup }
 
+  # ------------------------------------------------------- Servidor unico (API + Postgres)
+  # Uma maquina ARM pequena com Docker: container da API + container do Postgres (dados num disco
+  # separado, que sobrevive a troca da maquina). Sem SSH: comandos e publicacao pelo SSM.
+  ServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Servidor unico - so recebe do CloudFront
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: !Ref CloudFrontPrefixList }
+      Tags: [{ Key: Name, Value: !Sub "clinicveraz-${Env}-servidor" }]
+
+  # Copia dos dados do banco antigo para o servidor (so na migracao; sai junto com o RDS na fase B).
+  DbFromServer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref ServerSecurityGroup
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "clinicveraz-${Env}-backups-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - { Id: guardar-30-dias, Status: Enabled, ExpirationInDays: 30 }
+
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "clinicveraz-app-${Env}-servidor"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+      Policies:
+        - PolicyName: servidor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref AppSecret
+                  - !Ref AdminSecret
+                  - !GetAtt Database.MasterUserSecret.SecretArn
+                  - !If [HasMp, !Ref MpAccessTokenSecretArn, !Ref AWS::NoValue]
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${BackupBucket.Arn}/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt BackupBucket.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !GetAtt LogGroup.Arn
+
+  ServerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "clinicveraz-app-${Env}-servidor"
+      Roles: [!Ref ServerRole]
+
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !GetAtt SubnetA.AvailabilityZone
+      Size: 2
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{ Key: Name, Value: !Sub "clinicveraz-${Env}-dados" }]
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref ServerProfile
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds: [!Ref ServerSecurityGroup]
+      MetadataOptions: { HttpTokens: required, HttpEndpoint: enabled, HttpPutResponseHopLimit: 2 }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Volumes:
+        - { Device: /dev/sdf, VolumeId: !Ref DataVolume }
+      Tags: [{ Key: Name, Value: !Sub "clinicveraz-${Env}-servidor" }]
+
+  ServerIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+      Tags: [{ Key: Name, Value: !Sub "clinicveraz-${Env}-servidor" }]
+
 Outputs:
   ApiUrl:
     Value: !Sub "http://${LoadBalancer.DNSName}"
@@ -361,3 +504,21 @@ Outputs:
     Value: !Sub "https://${Cdn.DomainName}"
   DbSecretArn:
     Value: !GetAtt Database.MasterUserSecret.SecretArn
+  DbHost:
+    Value: !GetAtt Database.Endpoint.Address
+  ServidorId:
+    Value: !Ref Server
+  ServidorIp:
+    Value: !Ref ServerIp
+  ServidorVolume:
+    Value: !Ref DataVolume
+  BackupBucket:
+    Value: !Ref BackupBucket
+  LogGroupName:
+    Value: !Ref LogGroup
+  TokenSecretArn:
+    Value: !Ref AppSecret
+  AdminSecretArn:
+    Value: !Ref AdminSecret
+  Origem:
+    Value: !Ref Origem

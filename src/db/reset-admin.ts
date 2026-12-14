@@ -4,7 +4,7 @@ import { hashPassword } from '../staff/staff-auth';
 /**
  * Redefine a senha do administrador principal (ADMIN_EMAIL) com o valor do cofre
  * (ADMIN_INITIAL_PASSWORD, vindo do Secrets Manager) e destrava o login.
- * Roda como tarefa avulsa no ECS pelo workflow "Redefinir senha do administrador".
+ * Roda no servidor único (docker exec via SSM) pelo workflow "Redefinir senha do administrador".
  * Nunca imprime a senha.
  */
 export async function resetAdmin(): Promise<string> {

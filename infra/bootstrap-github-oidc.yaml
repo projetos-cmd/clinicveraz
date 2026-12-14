@@ -101,6 +101,17 @@ Resources:
                   - iam:ListAttachedRolePolicies
                   - iam:ListInstanceProfilesForRole
                 Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/clinicveraz-app-*
+              # Perfil de maquina do servidor unico (EC2), tambem so com o prefixo clinicveraz-app-.
+              - Effect: Allow
+                Action:
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:AddRoleToInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                  - iam:TagInstanceProfile
+                  - iam:UntagInstanceProfile
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:instance-profile/clinicveraz-app-*
               - Effect: Allow
                 Action: iam:CreateServiceLinkedRole
                 Resource: "*"
