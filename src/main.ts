@@ -37,6 +37,11 @@ export async function createApp() {
   app.use(compression({ threshold: 1024 }));
   // Site da cliente (F2) servido pela própria API: mesmo endereço, sem CORS.
   const root = join(__dirname, '..');
+  // Uso só interno (PUBLIC_SITE=off): o site da cliente sai do ar e todo endereço leva ao painel da equipe.
+  if (process.env.PUBLIC_SITE === 'off') {
+    const OPEN = /^\/(v1|equipe|brand)(\/|$)|^\/marca\.js$/;
+    app.use((req: any, res: any, next: any) => (req.method === 'GET' && !OPEN.test(req.path) ? res.redirect(302, '/equipe/') : next()));
+  }
   app.useStaticAssets(join(root, 'brand'), { prefix: '/brand/', maxAge: '1d' });
   app.useStaticAssets(join(root, 'web'), { index: 'index.html', maxAge: '5m' });
   // Endereço curto da unidade (/penha) abre o site já na unidade; o app lê o caminho.

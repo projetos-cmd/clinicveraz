@@ -11,12 +11,22 @@ J='content-type: application/json'
 step() { echo "== $*"; }
 fail() { echo "::error::$*"; exit 1; }
 
-step "Site da cliente no ar"
-curl -sf "${API_URL}/" | grep -q "Radiance" || fail "site não respondeu"
+step "Painel da equipe no ar"
 curl -sf -o /dev/null "${API_URL}/brand/marca-icone.svg" || fail "ícone da marca não respondeu"
-
 curl -sf "${API_URL}/equipe/" | grep -q "Painel da equipe" || fail "painel da equipe não respondeu"
 [ "$(curl -s -o /dev/null -w "%{http_code}" "$API/staff/me")" = "401" ] || fail "painel aberto sem login"
+
+# Uso só interno (PUBLIC_SITE=off): o site da cliente leva ao painel e o teste não cria reservas
+# de mentira na agenda real da equipe.
+if [ "$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/penha")" = "302" ]; then
+  step "Modo interno: site da cliente fechado"
+  [ "$(curl -s -o /dev/null -w "%{redirect_url}" "${API_URL}/")" = "${API_URL}/equipe/" ] || fail "endereço raiz não leva ao painel"
+  echo "Modo interno ok: painel no ar, site da cliente fechado, nenhuma reserva de teste criada"
+  exit 0
+fi
+
+step "Site da cliente no ar"
+curl -sf "${API_URL}/" | grep -q "Radiance" || fail "site não respondeu"
 
 step "Unidade Penha e horários livres (blocos de chegada)"
 curl -sf "$API/units/penha" | jq -e '.slug == "penha"' >/dev/null || fail "unidade penha não encontrada"

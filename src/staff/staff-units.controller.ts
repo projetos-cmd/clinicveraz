@@ -5,7 +5,7 @@ import { AvailabilityRepository, OCCUPYING } from '../availability/availability.
 import { PERIOD_ORDER } from '../availability/blocks';
 import { badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
-import { Requires, Staff, StaffGuard, StaffUser } from './staff-auth';
+import { Requires, Staff, StaffGuard, StaffUser, seesClinic } from './staff-auth';
 import { DAY, audit, conflict, parse } from './staff-common';
 
 const HM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'hora no formato HH:MM');
@@ -70,14 +70,14 @@ export class StaffUnitsController {
 
   private async unitOr404(staff: StaffUser, id: string) {
     const u = (await this.list(staff.organization_id, id))[0];
-    if (!u) throw notFound('Unidade não encontrada');
+    if (!u || !seesClinic(staff, u.id)) throw notFound('Unidade não encontrada');
     return u;
   }
 
   @Get()
   @Requires('agenda')
   async all(@Staff() u: StaffUser) {
-    return { data: await this.list(u.organization_id) };
+    return { data: (await this.list(u.organization_id)).filter((x: any) => seesClinic(u, x.id)) };
   }
 
   private async writeHours(c: { query: (q: string, a: unknown[]) => Promise<unknown> }, clinicId: string, hours: z.infer<typeof Hours>) {
