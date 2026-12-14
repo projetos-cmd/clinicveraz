@@ -24,6 +24,7 @@ const TZ = () => (uni() || s.me?.clinics?.[0])?.timezone || 'America/Sao_Paulo';
 function uni() { const cs = s.me?.clinics || []; return cs.find((c) => c.id === s.uniId) || cs[0] || null; }
 const cq = () => (uni() ? `clinic_id=${uni().id}` : '');
 const fin = () => s.me?.features?.financeiro !== false;
+const site = () => s.me?.features?.site !== false;
 const fmt = (iso, o) => new Intl.DateTimeFormat('pt-BR', { timeZone: TZ(), ...o }).format(new Date(iso));
 const hora = (iso) => fmt(iso, { hour: '2-digit', minute: '2-digit' });
 const diaDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ() }).format(new Date(iso));
@@ -380,14 +381,14 @@ function telaProcedimentos() {
   const e = s.editServ;
   const linha = (x) => `<tr>
     <td><b>${esc(x.name)}</b><div class="sub">${esc(x.category)}</div></td>
-    <td class="num">${brl(x.price_cents)} <span class="sub">por ${esc(x.unit_label || 'ml')}</span></td>
-    <td class="opc">${x.min_qty === x.max_qty ? `${x.min_qty} ${esc(x.unit_label || 'ml')}` : `${x.min_qty} a ${x.max_qty} ${esc(x.unit_label || 'ml')}`}</td>
-    <td class="opc">${x.bookable_online ? '<span class="st completed">No site</span>' : '<span class="st">Só equipe</span>'}</td>
+    ${fin() ? `<td class="num">${brl(x.price_cents)} <span class="sub">por ${esc(x.unit_label || 'ml')}</span></td>` : ''}
+    <td>${x.min_qty === x.max_qty ? `${x.min_qty} ${esc(x.unit_label || 'ml')}` : `${x.min_qty} a ${x.max_qty} ${esc(x.unit_label || 'ml')}`}</td>
+    ${site() ? `<td class="opc">${x.bookable_online ? '<span class="st completed">No site</span>' : '<span class="st">Só equipe</span>'}</td>` : `<td class="opc">${x.capacity_per_block} por horário</td>`}
     <td class="num"><button class="btn sec mini" data-editar="${x.id}">Editar</button></td></tr>`;
-  return `<div class="cabeca"><div><h2>Procedimentos</h2><div class="sub">Preço por ml desta unidade. Total = preço do ml × quantidade. Reservas já feitas mantêm o valor da época.</div></div>
+  return `<div class="cabeca"><div><h2>Procedimentos · ${esc(uni()?.name || '')}</h2><div class="sub">${fin() ? 'Preço por ml desta unidade. Total = preço do ml × quantidade. Reservas já feitas mantêm o valor da época.' : 'Quantidade que a vendedora pode programar em cada reserva, e quantas reservas cabem em cada horário.'}</div></div>
     <button class="btn" data-editar="novo">Adicionar procedimento</button></div>
     ${e ? formServico(e) : ''}
-    <table class="tabela"><thead><tr><th>Procedimento</th><th class="num">Preço</th><th class="opc">Quantidade</th><th class="opc">Onde aparece</th><th></th></tr></thead>
+    <table class="tabela"><thead><tr><th>Procedimento</th>${fin() ? '<th class="num">Preço</th>' : ''}<th>Quantidade</th><th class="opc">${site() ? 'Onde aparece' : 'Vagas'}</th><th></th></tr></thead>
     <tbody>${s.servicos.map(linha).join('') || '<tr><td colspan="5" class="vazio">Nenhum procedimento.</td></tr>'}</tbody></table>`;
 }
 function formServico(id) {
@@ -397,22 +398,22 @@ function formServico(id) {
     <h3>${id === 'novo' ? 'Novo procedimento' : 'Editar ' + esc(x.name)}</h3>
     <div class="grade">
       <label class="campo" style="grid-column:span 2">Nome<input type="text" name="name" value="${esc(x.name)}" required></label>
-      <label class="campo">Preço por ml (R$)<input type="text" name="price" inputmode="decimal" value="${(x.price_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}" required></label>
+      ${fin() ? `<label class="campo">Preço por ml (R$)<input type="text" name="price" inputmode="decimal" value="${(x.price_cents / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}" required></label>` : ''}
       <label class="campo">Quantidade mínima (ml)<input type="number" name="min_qty" min="1" max="20" value="${x.min_qty ?? 1}" required></label>
       <label class="campo">Quantidade máxima (ml)<input type="number" name="max_qty" min="1" max="20" value="${x.max_qty ?? 1}" required></label>
-      <label class="campo" style="grid-column:span 2">Frase curta no site <span class="sub">(até 90 caracteres, sem promessa de resultado)</span><input type="text" name="short_benefit" maxlength="90" value="${esc(x.short_benefit || '')}" placeholder="Ex.: volume e contorno com aspecto natural"></label>
+      ${site() ? `<label class="campo" style="grid-column:span 2">Frase curta no site <span class="sub">(até 90 caracteres, sem promessa de resultado)</span><input type="text" name="short_benefit" maxlength="90" value="${esc(x.short_benefit || '')}" placeholder="Ex.: volume e contorno com aspecto natural"></label>
       <label class="campo" style="grid-column:span 2">Objetivos <span class="sub">(separados por vírgula; ainda não aparecem no site)</span><input type="text" name="objectives" value="${esc((x.objectives || []).join(', '))}" placeholder="Ex.: lábios, contorno"></label>
       <div style="grid-column:1/-1" class="sub"><b>Ficha no site</b> (aparece quando a cliente toca no procedimento; igual em todas as unidades; use faixas médias, sem promessa)</div>
       <label class="campo" style="grid-column:span 2">Duração do procedimento<input type="text" name="info_session" maxlength="60" value="${esc(x.info_session || '')}" placeholder="Ex.: 30 a 45 min"></label>
       <label class="campo" style="grid-column:span 2">Duração do resultado<input type="text" name="info_result" maxlength="60" value="${esc(x.info_result || '')}" placeholder="Ex.: 9 a 12 meses, em média"></label>
       <label class="campo" style="grid-column:span 2">Recuperação<input type="text" name="info_recovery" maxlength="60" value="${esc(x.info_recovery || '')}" placeholder="Ex.: volta à rotina no mesmo dia"></label>
-      <label class="campo" style="grid-column:span 2">Anestesia e desconforto<input type="text" name="info_comfort" maxlength="60" value="${esc(x.info_comfort || '')}" placeholder="Ex.: anestésico tópico"></label>
+      <label class="campo" style="grid-column:span 2">Anestesia e desconforto<input type="text" name="info_comfort" maxlength="60" value="${esc(x.info_comfort || '')}" placeholder="Ex.: anestésico tópico"></label>` : ''}
       <label class="campo">Duração estimada (min)<input type="number" name="duration_min" min="5" max="600" step="5" value="${x.duration_min}" required></label>
       <label class="campo">Intervalo depois (min)<input type="number" name="buffer_after_min" min="0" max="120" step="5" value="${x.buffer_after_min}"></label>
       <label class="campo">Categoria<input type="text" name="category" value="${esc(x.category)}"></label>
       <label class="campo">Vagas por horário<input type="number" name="capacity_per_block" min="1" max="50" value="${x.capacity_per_block ?? 3}" required></label>
     </div>
-    <div style="display:flex;gap:18px;flex-wrap:wrap">
+    <div style="display:flex;gap:18px;flex-wrap:wrap" ${site() ? '' : 'hidden'}>
       <label class="check"><input type="checkbox" name="bookable_online" ${x.bookable_online ? 'checked' : ''}> Aparece no site para a cliente</label>
       <label class="check"><input type="checkbox" name="requires_anamnesis" ${x.requires_anamnesis ? 'checked' : ''}> Pede ficha de saúde</label>
     </div>
@@ -459,7 +460,7 @@ function telaUnidades() {
     </section>` : ''}
     ${u ? `<section class="cartao" style="display:grid;gap:12px">
       <h3>Fechar dia ou período</h3>
-      <div class="sub">O site para de vender os horários na hora. Reservas já feitas no trecho não são canceladas: a lista aparece abaixo para a equipe avisar e remarcar.</div>
+      <div class="sub">${site() ? 'O site para de vender os horários na hora.' : 'A agenda para de aceitar reservas nesse trecho na hora.'} Reservas já feitas no trecho não são canceladas: a lista aparece abaixo para a equipe avisar e remarcar.</div>
       <form id="f-fechar" class="grade" novalidate>
         <label class="campo">Dia<input type="date" name="date" min="${hoje()}" required></label>
         <label class="campo">Trecho<select name="period"><option value="dia">Dia inteiro</option>${PERIODOS_U.map(([p, n]) => `<option value="${p}">${n}</option>`).join('')}</select></label>
@@ -493,23 +494,23 @@ function secaoProfissionais() {
   </section>`;
 }
 function formUnidade(u) {
-  const x = u || { name: `${MARCA.nome} `, slug: '', address: '', whatsapp_e164: '', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30, rt_name: '', rt_registry: '', active: true,
+  const x = u || { name: '', slug: '', address: '', whatsapp_e164: '', unit_capacity_per_block: 2, min_lead_minutes: 60, booking_horizon_days: 30, rt_name: '', rt_registry: '', active: true,
     hours: [1, 2, 3, 4, 5, 6].flatMap((d) => [{ weekday: d, period: 'manha', start: '10:00', end: '13:00' }, { weekday: d, period: 'tarde', start: '13:00', end: '18:00' }, { weekday: d, period: 'noite', start: '18:00', end: '20:00' }]) };
   const h = (d, p) => x.hours.find((y) => y.weekday === d && y.period === p);
   return `<form id="f-unidade" class="cartao" style="display:grid;gap:14px" novalidate>
     <h3>${u ? 'Editar ' + esc(u.name) : 'Nova unidade'}</h3>
     <div class="grade">
       <label class="campo">Nome<input type="text" name="name" value="${esc(x.name)}" required></label>
-      <label class="campo">Endereço curto (site)<input type="text" name="slug" value="${esc(x.slug)}" placeholder="penha" required></label>
-      <label class="campo" style="grid-column:span 2">Endereço<input type="text" name="address" value="${esc(x.address || '')}"></label>
-      <label class="campo">WhatsApp<input type="tel" name="whats" value="${esc(x.whatsapp_e164 ? telBonito(x.whatsapp_e164) : '')}" placeholder="(11) 91962-6530" required></label>
+      ${site() ? `<label class="campo">Endereço curto (site) <span class="sub">(opcional)</span><input type="text" name="slug" value="${esc(x.slug || '')}" placeholder="gerado pelo nome"></label>` : ''}
+      <label class="campo" style="grid-column:span 2">Endereço <span class="sub">(opcional, do jeito que quiser)</span><input type="text" name="address" value="${esc(x.address || '')}" placeholder="Rua, número, bairro"></label>
+      <label class="campo">WhatsApp <span class="sub">(opcional)</span><input type="tel" name="whats" value="${esc(x.whatsapp_e164 ? telBonito(x.whatsapp_e164) : '')}" placeholder="(11) 91962-6530"></label>
       <label class="campo">Vagas por horário<input type="number" name="unit_capacity_per_block" min="1" max="50" value="${x.unit_capacity_per_block}"></label>
-      <label class="campo">Antecedência mínima (min)<input type="number" name="min_lead_minutes" min="0" max="2880" step="15" value="${x.min_lead_minutes}"></label>
+      ${site() ? `<label class="campo">Antecedência mínima (min)<input type="number" name="min_lead_minutes" min="0" max="2880" step="15" value="${x.min_lead_minutes}"></label>
       <label class="campo">Agenda aberta (dias)<input type="number" name="booking_horizon_days" min="1" max="180" value="${x.booking_horizon_days}"></label>
       <label class="campo">Responsável técnico<input type="text" name="rt_name" value="${esc(x.rt_name || '')}"></label>
-      <label class="campo">Registro no conselho<input type="text" name="rt_registry" value="${esc(x.rt_registry || '')}" placeholder="CRBM 00.000"></label>
+      <label class="campo">Registro no conselho<input type="text" name="rt_registry" value="${esc(x.rt_registry || '')}" placeholder="CRBM 00.000"></label>` : ''}
     </div>
-    <label class="check"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Aparece no site para agendamento</label>
+    <label class="check" ${site() ? '' : 'hidden'}><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Aparece no site para agendamento</label>
     <table class="tabela"><thead><tr><th>Dia</th>${PERIODOS_U.map(([, n]) => `<th>${n}</th>`).join('')}</tr></thead><tbody>
       ${[1, 2, 3, 4, 5, 6, 0].map((d) => `<tr><td>${DIAS_SEM[d]}</td>${PERIODOS_U.map(([p]) => { const v = h(d, p); return `<td><label class="check" style="font-size:12px"><input type="checkbox" name="on-${d}-${p}" ${v ? 'checked' : ''}> abre</label>
         <div style="display:flex;gap:4px;margin-top:4px"><input type="text" name="ini-${d}-${p}" value="${v?.start || ''}" placeholder="10:00" style="height:34px;width:70px"><input type="text" name="fim-${d}-${p}" value="${v?.end || ''}" placeholder="13:00" style="height:34px;width:70px"></div></td>`; }).join('')}</tr>`).join('')}
@@ -735,10 +736,11 @@ document.addEventListener('submit', async (ev) => {
       s.rv.feito = r; s.ag.resp = null; aviso('Reserva confirmada na agenda.'); return render();
     }
     if (f.id === 'f-servico') {
-      const price = parseBRL(d.price);
+      const price = fin() ? parseBRL(d.price) : (s.servicos.find((v) => v.id === s.editServ)?.price_cents ?? 0);
       if (!Number.isFinite(price)) throw new Error('Preço inválido.');
+      if ((d.name || '').trim().length < 2) throw new Error('Informe o nome do procedimento.');
       const body = { name: d.name.trim(), category: (d.category || 'estetica').trim(), price_cents: price, duration_min: Number(d.duration_min), buffer_after_min: Number(d.buffer_after_min || 0),
-        bookable_online: !!d.bookable_online, requires_anamnesis: !!d.requires_anamnesis, capacity_per_block: Number(d.capacity_per_block || 3),
+        bookable_online: site() ? !!d.bookable_online : true, requires_anamnesis: site() ? !!d.requires_anamnesis : false, capacity_per_block: Number(d.capacity_per_block || 3),
         unit_label: 'ml', min_qty: Number(d.min_qty || 1), max_qty: Number(d.max_qty || 1), short_benefit: (d.short_benefit || '').trim() || null,
         info_session: (d.info_session || '').trim() || null, info_result: (d.info_result || '').trim() || null,
         info_recovery: (d.info_recovery || '').trim() || null, info_comfort: (d.info_comfort || '').trim() || null,
@@ -757,13 +759,13 @@ document.addEventListener('submit', async (ev) => {
     if (f.id === 'f-fechar') {
       if (!d.date) throw new Error('Escolha o dia.');
       if ((d.reason || '').trim().length < 3) throw new Error('Informe o motivo.');
-      if (!confirm('Fechar este trecho? O site para de vender esses horários na hora.')) return;
+      if (!confirm('Fechar este trecho? A agenda para de aceitar reservas nesses horários na hora.')) return;
       const r = await api(`/staff/units/${s.un.sel}/closures`, { method: 'POST', body: { date: d.date, period: d.period, reason: d.reason.trim() } });
       aviso('Trecho fechado.'); s.ag.resp = null; s.un.afetadas = r.affected; return carregarUnidades();
     }
     if (f.id === 'f-unidade') {
-      const whats = telE164(d.whats || '');
-      if (!whats) throw new Error('WhatsApp com DDD, 11 dígitos.');
+      if ((d.name || '').trim().length < 2) throw new Error('Informe o nome da unidade.');
+      const whats = (d.whats || '').trim() || null;
       const hours = [];
       for (const dd of [0, 1, 2, 3, 4, 5, 6]) for (const [p] of PERIODOS_U) {
         if (!d[`on-${dd}-${p}`]) continue;
@@ -771,8 +773,9 @@ document.addEventListener('submit', async (ev) => {
         if (!/^\d{2}:\d{2}$/.test(ini) || !/^\d{2}:\d{2}$/.test(fim)) throw new Error(`Horário inválido em ${DIAS_SEM[dd]}, ${p}. Use HH:MM.`);
         hours.push({ weekday: dd, period: p, start: ini, end: fim });
       }
-      const body = { name: d.name.trim(), slug: d.slug.trim().toLowerCase(), address: d.address.trim() || null, whatsapp_e164: whats, unit_capacity_per_block: Number(d.unit_capacity_per_block),
-        min_lead_minutes: Number(d.min_lead_minutes), booking_horizon_days: Number(d.booking_horizon_days), rt_name: d.rt_name.trim() || null, rt_registry: d.rt_registry.trim() || null, active: !!d.active, hours };
+      const body = { name: d.name.trim(), slug: (d.slug || '').trim() || undefined, address: (d.address || '').trim() || null, whatsapp_e164: whats, unit_capacity_per_block: Number(d.unit_capacity_per_block || 2),
+        active: site() ? !!d.active : true, hours };
+      if (site()) Object.assign(body, { min_lead_minutes: Number(d.min_lead_minutes), booking_horizon_days: Number(d.booking_horizon_days), rt_name: (d.rt_name || '').trim() || null, rt_registry: (d.rt_registry || '').trim() || null });
       const nova = s.un.editar === 'nova';
       const r = await api(nova ? '/staff/units' : `/staff/units/${s.un.sel}`, { method: nova ? 'POST' : 'PATCH', body });
       aviso(nova ? 'Unidade criada.' : 'Unidade atualizada.'); s.un.sel = r.id; s.ag.resp = null; await recarregarUnidades(); return carregarUnidades();

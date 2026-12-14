@@ -228,7 +228,17 @@ describe('Painel da equipe', () => {
     const c = await call('POST', '/staff/units', novo, admin);
     expect(c.status).toBe(201);
     expect(c.body).toMatchObject({ slug: 'tatuape', unit_capacity_per_block: 2, hours: [{ weekday: 1, period: 'manha', start: '09:00', end: '12:00' }] });
-    expect((await call('POST', '/staff/units', novo, admin)).status).toBe(409);
+    const repetida = await call('POST', '/staff/units', novo, admin); // mesmo endereço curto: ganha sufixo em vez de erro
+    expect(repetida.body.slug).toBe('tatuape-2');
+    expect((await call('DELETE', `/staff/units/${repetida.body.id}`, undefined, admin)).status).toBe(204);
+    // uso interno: só o nome é obrigatório; endereço curto sai do nome e o WhatsApp aceita qualquer formato
+    const simples = await call('POST', '/staff/units', { name: 'São Caetano', address: 'perto da estação' }, admin);
+    expect(simples.status).toBe(201);
+    expect(simples.body).toMatchObject({ name: 'São Caetano', slug: 'sao-caetano', whatsapp_e164: null, address: 'perto da estação' });
+    const dup = await call('POST', '/staff/units', { name: 'São Caetano', whatsapp_e164: '(11) 91962-6530' }, admin);
+    expect(dup.body).toMatchObject({ slug: 'sao-caetano-2', whatsapp_e164: '+5511919626530' });
+    expect((await call('POST', '/staff/units', { name: 'X1', whatsapp_e164: '123' }, admin)).status).toBe(400);
+    for (const x of [simples.body.id, dup.body.id]) expect((await call('DELETE', `/staff/units/${x}`, undefined, admin)).status).toBe(204);
     expect((await call('GET', '/units')).body.data.map((u: any) => u.slug)).toEqual(['penha', 'tatuape']);
     const e = await call('PATCH', `/staff/units/${c.body.id}`, { unit_capacity_per_block: 4, rt_name: 'Dra. Teste', rt_registry: 'CRBM 00.000' }, admin);
     expect(e.body).toMatchObject({ unit_capacity_per_block: 4, rt_name: 'Dra. Teste' });
