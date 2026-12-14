@@ -1,5 +1,8 @@
 # API de agendamento — imagem de produção
-FROM node:22-slim AS build
+# Imagem para Intel (amd64, Fargate) e ARM (arm64, servidor único t4g). A compilação roda sempre na
+# arquitetura de quem constrói (rápido, sem emulação): as dependências são só JavaScript.
+# A etapa final não tem RUN, então montar a versão ARM não precisa de emulador.
+FROM --platform=$BUILDPLATFORM node:22-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci

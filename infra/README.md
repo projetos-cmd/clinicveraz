@@ -25,16 +25,51 @@ Quando `infra/bootstrap-github-oidc.yaml` mudar: CloudFormation → pilha `clini
 parâmetros → marcar a caixa do IAM → **Enviar**. O papel de publicação não consegue alterar a si
 mesmo, então essa atualização é sempre manual, feita pelo dono da conta.
 
+## Atualização do bootstrap para o servidor único (dez/2026)
+
+O servidor único precisa de um "perfil de máquina" (instance profile). O papel de publicação só
+pode criar esse perfil depois que a pilha `clinicveraz-bootstrap` for atualizada com o arquivo
+novo (passo acima, "Atualizar a pilha de bootstrap"). Sem isso a publicação falha e a AWS
+desfaz a tentativa sozinha, sem afetar o que está no ar.
+
 ## Ambientes
 
 | Pilha | Modelo | O que tem |
 | --- | --- | --- |
-| `clinicveraz-staging-base` | `infra/base.yaml` | Repositório de imagens (ECR) |
-| `clinicveraz-staging` | `infra/app.yaml` | Rede, Postgres (RDS t4g.micro), API (ECS Fargate), balanceador |
+| `clinicveraz-staging-base` | `infra/base.yaml` | Repositório de imagens (ECR, guarda as 5 últimas) |
+| `clinicveraz-staging` | `infra/app.yaml` | Rede, CloudFront (https), servidor único; na fase A ainda o balanceador, Fargate e RDS |
 
-Publicação: `.github/workflows/deploy-staging.yml` roda sozinho depois que o CI passa na `main`
-(ou à mão em Actions → Deploy staging → Run workflow). Critério de saída: `/v1/health` responde
-`{"status":"ok"}`. Região do staging: Ohio (us-east-2) até a conta liberar São Paulo.
+Região: Ohio (us-east-2). Endereço: o `SiteUrl` da pilha (CloudFront, https).
 
-Custo-alvo do staging: ~US$ 45–60/mês (sem NAT Gateway; 1 tarefa Fargate 0,25 vCPU; banco t4g.micro).
-O staging usa só dados fictícios e HTTP sem domínio; HTTPS e domínio entram com a produção.
+### Servidor único (uso interno)
+
+- Uma máquina **t4g.nano** (ARM, 0,5 GB + 1 GB de swap) com Docker: container `clinic-app` (API e
+  painel) e `clinic-db` (Postgres 16). O banco fica num **disco separado de 2 GB** (`/data`), que
+  sobrevive à troca da máquina e ganha snapshot se o disco sair da pilha.
+- Só o CloudFront alcança a máquina (porta 80, lista de endereços do CloudFront). Não há SSH:
+  comandos e publicação passam pelo SSM (`scripts/ssm-run.sh`).
+- **Publicação**: merge na `main` → CI → `Deploy staging` monta a imagem (Intel + ARM), faz um
+  backup do banco e troca o container da API. Se a versão nova não responder, volta a anterior.
+- **Backup**: todo dia às 03h (Brasília) e antes de cada publicação, no bucket
+  `clinicveraz-staging-backups-<conta>`, guardado 30 dias. Se o banco do servidor estiver vazio
+  (máquina nova), a publicação restaura sozinha o backup diário mais recente.
+- **Senha do admin**: Actions → "Redefinir senha do administrador" (mesmo cofre de antes).
+
+Restaurar um backup específico à mão (Systems Manager → Run Command → AWS-RunShellScript no servidor):
+
+```sh
+aws s3 cp s3://clinicveraz-staging-backups-<conta>/diario/AAAA-MM-DD.dump - | \
+  docker exec -i clinic-db pg_restore -U app_admin -d agendamento --clean --if-exists --no-owner --no-privileges
+```
+
+### Migração (fase A → fase B)
+
+- **Fase A** (este modelo): o servidor sobe ao lado da estrutura antiga. Na primeira publicação,
+  com o banco do servidor vazio, os dados são copiados do RDS (a publicação confere as contagens
+  de unidades, equipe, reservas e procedimentos), e só então o CloudFront passa a apontar para o
+  servidor (`Origem=servidor`) e o Fargate vai a zero.
+- **Fase B** (PR seguinte, depois da conferência): remove balanceador, Fargate e RDS. O RDS deixa
+  um snapshot final (`DeletionPolicy: Snapshot`).
+
+Custo estimado depois da fase B: ~US$ 9–11/mês (máquina ~3, IP fixo ~3,6, discos ~0,8,
+cofre ~0,8–1,2, backup/logs/imagens centavos; CloudFront dentro da cota gratuita).

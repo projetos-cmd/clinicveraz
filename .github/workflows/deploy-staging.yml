@@ -24,7 +24,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,16 +46,16 @@ jobs:
             --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)" >> $GITHUB_ENV
 
       - uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Imagem da API
+      - name: Imagem da API (Intel para o Fargate, ARM para o servidor único)
         run: |
           TAG=$(git rev-parse --short=12 HEAD)
           IMAGE="${REPO_URI}:${TAG}"
           if aws ecr describe-images --repository-name clinicveraz-api-${ENV_NAME} --image-ids imageTag=${TAG} >/dev/null 2>&1; then
             echo "Imagem ${TAG} já existe, reaproveitando."
           else
-            docker build -t "$IMAGE" .
-            docker push "$IMAGE"
+            docker buildx build --platform linux/amd64,linux/arm64 --provenance=false -t "$IMAGE" --push .
           fi
           echo "IMAGE=$IMAGE" >> $GITHUB_ENV
 
@@ -96,50 +96,112 @@ jobs:
           echo "MP_SECRET_ARN=$ARN" >> $GITHUB_ENV
           echo "Mercado Pago (teste) ligado no staging."
 
-      - name: Infraestrutura e API
+      - name: Parâmetros do servidor único
+        run: |
+          STACK=clinicveraz-${ENV_NAME}
+          param() { aws cloudformation describe-stacks --stack-name $STACK \
+            --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue | [0]" --output text 2>/dev/null || true; }
+          AMI=$(param AmiId)
+          if [ -z "$AMI" ] || [ "$AMI" = None ]; then
+            # Fixada na criação: a pilha nunca troca a máquina sozinha quando sai versão nova do sistema.
+            AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 \
+              --query Parameter.Value --output text)
+          fi
+          ORIGEM=$(param Origem); [ "$ORIGEM" = servidor ] || ORIGEM=alb
+          DOMINIO=$(param ServidorDominio); [ "$DOMINIO" = None ] && DOMINIO=""
+          PL=$(aws ec2 describe-managed-prefix-lists \
+            --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
+            --query "PrefixLists[0].PrefixListId" --output text)
+          echo "AMI=$AMI  Origem atual=$ORIGEM  Lista CloudFront=$PL"
+          { echo "AMI=$AMI"; echo "ORIGEM=$ORIGEM"; echo "DOMINIO=$DOMINIO"; echo "PREFIX_LIST=$PL"; } >> $GITHUB_ENV
+
+      - name: Infraestrutura (servidor único ao lado da estrutura atual)
         run: |
           aws cloudformation deploy \
             --stack-name clinicveraz-${ENV_NAME} \
             --template-file infra/app.yaml \
             --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} DbEngineVersion=${DB_VERSION} \
               PaymentProvider=${PAYMENT_PROVIDER} MpAccessTokenSecretArn=${MP_SECRET_ARN} \
+              AmiId=${AMI} CloudFrontPrefixList=${PREFIX_LIST} Origem=${ORIGEM} ServidorDominio=${DOMINIO} \
             --capabilities CAPABILITY_NAMED_IAM \
             --no-fail-on-empty-changeset
-          echo "API_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
-            --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> $GITHUB_ENV
-          echo "SITE_URL=$(aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
-            --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue" --output text)" >> $GITHUB_ENV
+          out() { aws cloudformation describe-stacks --stack-name clinicveraz-${ENV_NAME} \
+            --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          {
+            echo "SITE_URL=$(out SiteUrl)"
+            echo "SERVER_ID=$(out ServidorId)"
+            echo "VOLUME_ID=$(out ServidorVolume)"
+            echo "BUCKET=$(out BackupBucket)"
+            echo "LOG_GROUP=$(out LogGroupName)"
+            echo "TOKEN_SECRET_ARN=$(out TokenSecretArn)"
+            echo "ADMIN_SECRET_ARN=$(out AdminSecretArn)"
+            echo "DB_HOST_OLD=$(out DbHost)"
+            echo "DB_SECRET_OLD=$(out DbSecretArn)"
+          } >> $GITHUB_ENV
 
-      - name: Critério de saída (health check)
+      - name: Servidor ligado no SSM
         run: |
-          for i in $(seq 1 30); do
-            BODY=$(curl -s --max-time 5 "${API_URL}/v1/health" || true)
-            if [ "$BODY" = '{"status":"ok"}' ]; then
-              echo "Staging no ar: ${API_URL}/v1/health -> ${BODY}"
-              echo "### Staging no ar" >> $GITHUB_STEP_SUMMARY
-              echo "${API_URL}/v1/health" >> $GITHUB_STEP_SUMMARY
-              exit 0
-            fi
-            echo "Tentativa $i: ainda não respondeu (${BODY:-sem resposta})"; sleep 10
+          for i in $(seq 1 60); do
+            PING=$(aws ssm describe-instance-information --filters Key=InstanceIds,Values=${SERVER_ID} \
+              --query "InstanceInformationList[0].PingStatus" --output text 2>/dev/null || true)
+            [ "$PING" = Online ] && { echo "Servidor ${SERVER_ID} pronto"; exit 0; }
+            echo "Tentativa $i: ${PING:-aguardando}"; sleep 10
           done
-          echo "::error::Staging não respondeu ok em 5 minutos"; exit 1
+          echo "::error::O servidor não apareceu no SSM em 10 minutos"; exit 1
+
+      - name: Instalar/atualizar a API no servidor (e copiar os dados na primeira vez)
+        run: |
+          {
+            for v in IMAGE AWS_REGION VOLUME_ID BUCKET LOG_GROUP TOKEN_SECRET_ARN ADMIN_SECRET_ARN; do
+              printf 'export %s=%q\n' "$v" "${!v}"
+            done
+            printf 'export APP_ENV=%q SEED_DEMO=true OTP_DEMO=true PAYMENT_PROVIDER=%q ADMIN_EMAIL=%q\n' \
+              "$ENV_NAME" "$PAYMENT_PROVIDER" "projetos@stageag.com"
+            printf 'export PUBLIC_SITE=off FINANCEIRO=off MP_SECRET_ARN=%q\n' "$MP_SECRET_ARN"
+            # Antes da troca, o banco antigo ainda é a fonte: se o servidor estiver vazio, copia de lá.
+            if [ "$ORIGEM" = alb ]; then
+              printf 'export IMPORT_RDS_HOST=%q IMPORT_RDS_SECRET_ARN=%q\n' "$DB_HOST_OLD" "$DB_SECRET_OLD"
+            fi
+            cat infra/servidor/servidor.sh
+          } > /tmp/servidor-cmd.sh
+          scripts/ssm-run.sh "$SERVER_ID" /tmp/servidor-cmd.sh "publicar ${IMAGE##*:}"
+
+      - name: Apontar o endereço https para o servidor único (só na primeira vez)
+        if: env.ORIGEM == 'alb'
+        run: |
+          DOMINIO=$(aws ec2 describe-instances --instance-ids ${SERVER_ID} \
+            --query "Reservations[0].Instances[0].PublicDnsName" --output text)
+          [ -n "$DOMINIO" ] && [ "$DOMINIO" != None ] || { echo "::error::servidor sem nome público"; exit 1; }
+          echo "Nova origem do CloudFront: $DOMINIO"
+          aws cloudformation deploy \
+            --stack-name clinicveraz-${ENV_NAME} \
+            --template-file infra/app.yaml \
+            --parameter-overrides Env=${ENV_NAME} ImageUri=${IMAGE} DbEngineVersion=${DB_VERSION} \
+              PaymentProvider=${PAYMENT_PROVIDER} MpAccessTokenSecretArn=${MP_SECRET_ARN} \
+              AmiId=${AMI} CloudFrontPrefixList=${PREFIX_LIST} Origem=servidor ServidorDominio=${DOMINIO} \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
+          DIST=$(aws cloudformation describe-stack-resource --stack-name clinicveraz-${ENV_NAME} --logical-resource-id Cdn \
+            --query StackResourceDetail.PhysicalResourceId --output text)
+          aws cloudfront wait distribution-deployed --id "$DIST"
+          echo "### Endereço https agora aponta para o servidor único" >> $GITHUB_STEP_SUMMARY
 
       - name: Endereço com HTTPS (CloudFront)
         run: |
           for i in $(seq 1 30); do
             BODY=$(curl -s --max-time 5 "${SITE_URL}/v1/health" || true)
             if [ "$BODY" = '{"status":"ok"}' ]; then
-              echo "HTTPS no ar: ${SITE_URL}/penha"
-              echo "### Site com HTTPS" >> $GITHUB_STEP_SUMMARY
-              echo "${SITE_URL}/penha" >> $GITHUB_STEP_SUMMARY
+              echo "HTTPS no ar: ${SITE_URL}/equipe/"
+              echo "### Painel no ar" >> $GITHUB_STEP_SUMMARY
+              echo "${SITE_URL}/equipe/" >> $GITHUB_STEP_SUMMARY
               exit 0
             fi
             echo "Tentativa $i: ${BODY:-sem resposta}"; sleep 10
           done
           echo "::error::HTTPS não respondeu"; exit 1
 
-      - name: Critério de saída da F1 (fluxo de reserva no staging)
-        run: scripts/smoke-staging.sh
+      - name: Critério de saída (painel e modo interno pelo endereço https)
+        run: API_URL=${SITE_URL} scripts/smoke-staging.sh
 
       - name: Diagnóstico em caso de falha
         if: failure()
@@ -148,3 +210,5 @@ jobs:
             --query "StackEvents[?contains(ResourceStatus,'FAILED')].[LogicalResourceId,ResourceStatusReason]" \
             --output table || true
           aws logs tail /clinicveraz/${ENV_NAME}/api --since 30m || true
+          [ -n "${SERVER_ID:-}" ] && printf 'docker ps -a\ndocker logs --tail 60 clinic-app 2>&1 || true\nfree -m\n' > /tmp/diag.sh \
+            && scripts/ssm-run.sh "$SERVER_ID" /tmp/diag.sh diagnostico || true
