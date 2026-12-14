@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { AvailabilityRepository, ClinicRow } from '../availability/availability.repository';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
-import { StaffUser } from './staff-auth';
+import { StaffUser, seesClinic } from './staff-auth';
 
 export const UUID = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'UUID inválido');
 export const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'data no formato AAAA-MM-DD');
@@ -27,10 +27,16 @@ export async function audit(c: PoolClient | Db, staff: StaffUser, action: string
 
 /** Clínica da organização da pessoa (a primeira, se não vier na URL). */
 export async function clinicFor(db: Db, repo: AvailabilityRepository, staff: StaffUser, clinicId?: string): Promise<ClinicRow> {
+  const scoped = staff.clinic_ids?.length ? staff.clinic_ids : null;
   const id =
     clinicId ??
-    (await db.query<{ id: string }>(`SELECT id FROM clinic WHERE organization_id = $1 ORDER BY created_at LIMIT 1`, [staff.organization_id]))[0]?.id;
-  const ok = id && (await db.query(`SELECT 1 FROM clinic WHERE id = $1 AND organization_id = $2`, [id, staff.organization_id]))[0];
+    (
+      await db.query<{ id: string }>(
+        `SELECT id FROM clinic WHERE organization_id = $1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY created_at LIMIT 1`,
+        [staff.organization_id, scoped],
+      )
+    )[0]?.id;
+  const ok = id && seesClinic(staff, id) && (await db.query(`SELECT 1 FROM clinic WHERE id = $1 AND organization_id = $2`, [id, staff.organization_id]))[0];
   if (!ok) throw notFound('Clínica não encontrada');
   return (await repo.clinic(id))!;
 }

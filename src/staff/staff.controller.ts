@@ -13,6 +13,8 @@ import { StaffUnitsController } from './staff-units.controller';
 import { DAY, PHONE, ROLE, UUID, appointmentRows, audit, clinicFor, conflict, parse } from './staff-common';
 import {
   DISCOUNT_CAP,
+  onlyOwnBookings,
+  seesClinic,
   PASSWORD_RULE,
   ROLE_LABEL,
   Requires,
@@ -70,10 +72,14 @@ export class StaffAuthController {
 
   private async profile(u: StaffUser) {
     const clinics = await this.db.query<{ id: string; name: string; timezone: string }>(
-      `SELECT id, name, timezone FROM clinic WHERE organization_id = $1 ORDER BY created_at`,
-      [u.organization_id],
+      `SELECT id, name, timezone FROM clinic WHERE organization_id = $1 AND archived_at IS NULL AND ($2::uuid[] IS NULL OR id = ANY($2)) ORDER BY created_at`,
+      [u.organization_id, u.clinic_ids?.length ? u.clinic_ids : null],
     );
-    return { id: u.id, name: u.name, email: u.email, role: u.role, role_label: ROLE_LABEL[u.role], permissions: permissionsOf(u.role), discount_cap_pct: DISCOUNT_CAP[u.role], clinics };
+    return {
+      id: u.id, name: u.name, email: u.email, role: u.role, role_label: ROLE_LABEL[u.role], permissions: permissionsOf(u.role),
+      discount_cap_pct: DISCOUNT_CAP[u.role], clinics, clinic_ids: u.clinic_ids ?? [], only_own_bookings: onlyOwnBookings(u),
+      features: { financeiro: process.env.FINANCEIRO !== 'off' },
+    };
   }
 
   @Get('me')
@@ -381,7 +387,9 @@ export class StaffAgendaController {
            FROM clinic_closure WHERE clinic_id = $1 AND during && tstzrange($2, $3) ORDER BY lower(during)`,
         [clinic.id, lo.toJSDate(), hi.toJSDate()],
       ),
-      this.rows(`a.clinic_id = $1 AND a.starts_at >= $2 AND a.starts_at < $3 AND a.status <> 'expired'`, [clinic.id, lo.toJSDate(), hi.toJSDate()]),
+      onlyOwnBookings(u)
+        ? this.rows(`a.clinic_id = $1 AND a.starts_at >= $2 AND a.starts_at < $3 AND a.status <> 'expired' AND a.booked_by_staff_id = $4`, [clinic.id, lo.toJSDate(), hi.toJSDate(), u.id])
+        : this.rows(`a.clinic_id = $1 AND a.starts_at >= $2 AND a.starts_at < $3 AND a.status <> 'expired'`, [clinic.id, lo.toJSDate(), hi.toJSDate()]),
     ]);
     return {
       clinic: { id: clinic.id, name: clinic.name, timezone: clinic.timezone, block_minutes: clinic.block_minutes, unit_capacity_per_block: clinic.unit_capacity_per_block },
@@ -400,7 +408,7 @@ export class StaffAgendaController {
       `SELECT a.id, a.status, a.clinic_id FROM appointment a JOIN clinic c ON c.id = a.clinic_id WHERE a.id = $1 AND c.organization_id = $2`,
       [id, u.organization_id],
     ))[0];
-    if (!a) throw notFound('Reserva não encontrada');
+    if (!a || !seesClinic(u, a.clinic_id)) throw notFound('Reserva não encontrada');
     if (b.status === 'canceled') {
       const r = await this.booking.cancel(id, { staff: true }, b.reason ?? 'cancelada pela clínica');
       await audit(this.db, u, 'cancel_appointment', 'appointment', id, { status: a.status }, { status: 'canceled', refund: r.refund ? 'sim' : 'não' });
@@ -428,8 +436,17 @@ export class StaffAgendaController {
 }
 
 // ================================================================== equipe (só administrador)
-const NewUser = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email(), role: ROLE, password: z.string() });
-const EditUser = z.object({ name: z.string().trim().min(2).max(120).optional(), role: ROLE.optional(), active: z.boolean().optional(), password: z.string().optional() });
+const CLINIC_IDS = z.array(UUID).max(50);
+const NewUser = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email(), role: ROLE, password: z.string(), clinic_ids: CLINIC_IDS.default([]) });
+const EditUser = z.object({ name: z.string().trim().min(2).max(120).optional(), role: ROLE.optional(), active: z.boolean().optional(), password: z.string().optional(), clinic_ids: CLINIC_IDS.optional() });
+
+/** Vendas e recepção trabalham numa unidade: precisam de pelo menos uma; e só unidades da própria organização. */
+async function checkClinics(db: Db, org: string, role: string, ids: string[]) {
+  if ((role === 'vendedor' || role === 'recepcao') && !ids.length) throw badRequest('Escolha a unidade em que essa pessoa trabalha');
+  if (!ids.length) return;
+  const n = Number((await db.query<{ n: string }>(`SELECT count(*) n FROM clinic WHERE organization_id = $1 AND id = ANY($2)`, [org, ids]))[0].n);
+  if (n !== new Set(ids).size) throw badRequest('Unidade inválida');
+}
 
 @Controller('staff/users')
 @UseGuards(StaffGuard)
@@ -439,7 +456,7 @@ export class StaffUsersController {
 
   private list(org: string, id?: string) {
     return this.db.query(
-      `SELECT id, name, email, role, active, last_login_at, created_at FROM staff_user WHERE organization_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY active DESC, name`,
+      `SELECT id, name, email, role, active, clinic_ids, last_login_at, created_at FROM staff_user WHERE organization_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY active DESC, name`,
       [org, id ?? null],
     );
   }
@@ -453,14 +470,15 @@ export class StaffUsersController {
   async create(@Staff() u: StaffUser, @Body() body: unknown) {
     const b = parse(NewUser, body);
     if (!validPassword(b.password)) throw badRequest(PASSWORD_RULE);
+    await checkClinics(this.db, u.organization_id, b.role, b.clinic_ids);
     try {
       const r = (
         await this.db.query<{ id: string }>(
-          `INSERT INTO staff_user (organization_id, name, email, role, password_hash) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-          [u.organization_id, b.name, b.email.toLowerCase(), b.role, await hashPassword(b.password)],
+          `INSERT INTO staff_user (organization_id, name, email, role, password_hash, clinic_ids) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+          [u.organization_id, b.name, b.email.toLowerCase(), b.role, await hashPassword(b.password), b.clinic_ids],
         )
       )[0];
-      await audit(this.db, u, 'create_staff', 'staff_user', r.id, null, { name: b.name, email: b.email, role: b.role });
+      await audit(this.db, u, 'create_staff', 'staff_user', r.id, null, { name: b.name, email: b.email, role: b.role, clinic_ids: b.clinic_ids });
       return (await this.list(u.organization_id, r.id))[0];
     } catch (e: any) {
       if (e?.code === '23505') throw conflict('Já existe alguém com esse e-mail');
@@ -471,8 +489,9 @@ export class StaffUsersController {
   @Patch(':id')
   async edit(@Staff() u: StaffUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const b = parse(EditUser, body);
-    const before = (await this.list(u.organization_id, id))[0] as { role: string; active: boolean } | undefined;
+    const before = (await this.list(u.organization_id, id))[0] as { role: string; active: boolean; clinic_ids: string[] } | undefined;
     if (!before) throw notFound('Pessoa não encontrada');
+    await checkClinics(this.db, u.organization_id, b.role ?? before.role, b.clinic_ids ?? before.clinic_ids);
     if (b.password !== undefined && !validPassword(b.password)) throw badRequest(PASSWORD_RULE);
     const losesAdmin = before.role === 'admin' && before.active && ((b.role && b.role !== 'admin') || b.active === false);
     if (losesAdmin) {
@@ -482,8 +501,8 @@ export class StaffUsersController {
     await this.db.query(
       `UPDATE staff_user SET name = COALESCE($2, name), role = COALESCE($3, role), active = COALESCE($4, active),
               password_hash = COALESCE($5, password_hash), failed_logins = CASE WHEN $5 IS NULL THEN failed_logins ELSE 0 END,
-              locked_until = CASE WHEN $5 IS NULL THEN locked_until END, updated_at = now() WHERE id = $1`,
-      [id, b.name ?? null, b.role ?? null, b.active ?? null, b.password ? await hashPassword(b.password) : null],
+              locked_until = CASE WHEN $5 IS NULL THEN locked_until END, clinic_ids = COALESCE($6, clinic_ids), updated_at = now() WHERE id = $1`,
+      [id, b.name ?? null, b.role ?? null, b.active ?? null, b.password ? await hashPassword(b.password) : null, b.clinic_ids ?? null],
     );
     const { password, ...safe } = b;
     await audit(this.db, u, 'edit_staff', 'staff_user', id, before, { ...safe, password_reset: password !== undefined });

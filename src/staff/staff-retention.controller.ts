@@ -6,7 +6,7 @@ import { AvailabilityRepository } from '../availability/availability.repository'
 import { BookingService } from '../booking/booking.service';
 import { ProblemException, badRequest, notFound } from '../common/problem';
 import { Db } from '../db/db.module';
-import { Requires, Staff, StaffGuard, StaffUser } from './staff-auth';
+import { Requires, Staff, StaffGuard, StaffUser, seesClinic, onlyOwnBookings } from './staff-auth';
 import { DAY, PHONE, UUID, appointmentRows, audit, clinicFor, conflict, parse } from './staff-common';
 
 export const REASONS = ['imprevisto', 'agenda', 'preco', 'medo', 'saude', 'insatisfacao', 'outro'] as const;
@@ -42,7 +42,7 @@ export class StaffRetentionController {
         [id, staff.organization_id],
       )
     )[0];
-    if (!a) throw notFound('Reserva não encontrada');
+    if (!a || !seesClinic(staff, a.clinic_id)) throw notFound('Reserva não encontrada');
     return a;
   }
 
@@ -186,13 +186,13 @@ export class StaffRetentionController {
   @Get('retention')
   @Requires('agenda')
   async report(@Staff() u: StaffUser, @Query() q: Record<string, string>) {
-    const p = parse(z.object({ from: DAY, to: DAY }), q);
-    const clinic = await clinicFor(this.db, this.repo, u);
+    const p = parse(z.object({ from: DAY, to: DAY, clinic_id: UUID.optional() }), q);
+    const clinic = await clinicFor(this.db, this.repo, u, p.clinic_id);
     const lo = DateTime.fromISO(p.from, { zone: clinic.timezone }).startOf('day').toJSDate();
     const hi = DateTime.fromISO(p.to, { zone: clinic.timezone }).plus({ days: 1 }).startOf('day').toJSDate();
     const base = `FROM appointment_contact ac JOIN appointment a ON a.id = ac.appointment_id JOIN staff_user su ON su.id = ac.staff_id
-                  WHERE a.clinic_id = $1 AND ac.created_at >= $2 AND ac.created_at < $3`;
-    const args = [clinic.id, lo, hi];
+                  WHERE a.clinic_id = $1 AND ac.created_at >= $2 AND ac.created_at < $3${onlyOwnBookings(u) ? ' AND a.booked_by_staff_id = $4' : ''}`;
+    const args: unknown[] = onlyOwnBookings(u) ? [clinic.id, lo, hi, u.id] : [clinic.id, lo, hi];
     const [byOutcome, byReason, byStaff, recent] = await Promise.all([
       this.db.query(`SELECT ac.outcome, count(*)::int AS n, COALESCE(sum(a.price_cents),0)::int AS value_cents ${base} GROUP BY 1`, args),
       this.db.query(`SELECT ac.reason, ac.outcome, count(*)::int AS n ${base} GROUP BY 1, 2`, args),

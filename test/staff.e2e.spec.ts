@@ -83,10 +83,13 @@ describe('Painel da equipe', () => {
   it('administrador cadastra a equipe com papéis', async () => {
     const weak = await call('POST', '/staff/users', { name: 'X', email: 'x@radiance.test', role: 'vendedor', password: 'curta' }, admin);
     expect(weak.status).toBe(400);
-    const l = await call('POST', '/staff/users', { name: 'Luciana', email: 'luciana@radiance.test', role: 'vendedor', password: 'luciana-123456' }, admin);
+    // vendas e recepção trabalham numa unidade: sem unidade não cria
+    expect((await call('POST', '/staff/users', { name: 'Sem unidade', email: 'su@radiance.test', role: 'vendedor', password: 'sem-unidade-1234' }, admin)).status).toBe(400);
+    expect((await call('POST', '/staff/users', { name: 'Fora', email: 'fora@radiance.test', role: 'vendedor', password: 'sem-unidade-1234', clinic_ids: ['00000000-0000-0000-0000-000000000009'] }, admin)).status).toBe(400);
+    const l = await call('POST', '/staff/users', { name: 'Luciana', email: 'luciana@radiance.test', role: 'vendedor', password: 'luciana-123456', clinic_ids: [CLINIC] }, admin);
     expect(l.status).toBe(201);
-    expect((await call('POST', '/staff/users', { name: 'Outra', email: 'LUCIANA@radiance.test', role: 'vendedor', password: 'luciana-123456' }, admin)).status).toBe(409);
-    expect((await call('POST', '/staff/users', { name: 'Recepção', email: 'recepcao@radiance.test', role: 'recepcao', password: 'recepcao-123456' }, admin)).status).toBe(201);
+    expect((await call('POST', '/staff/users', { name: 'Outra', email: 'LUCIANA@radiance.test', role: 'vendedor', password: 'luciana-123456', clinic_ids: [CLINIC] }, admin)).status).toBe(409);
+    expect((await call('POST', '/staff/users', { name: 'Recepção', email: 'recepcao@radiance.test', role: 'recepcao', password: 'recepcao-123456', clinic_ids: [CLINIC] }, admin)).status).toBe(201);
     luciana = await login('luciana@radiance.test', 'luciana-123456');
     recepcao = await login('recepcao@radiance.test', 'recepcao-123456');
     expect((await call('GET', '/staff/users', undefined, admin)).body.data).toHaveLength(3);
@@ -246,6 +249,43 @@ describe('Painel da equipe', () => {
     expect((await call('DELETE', `/staff/units/${CLINIC}/closures/${cl.body.id}`, undefined, admin)).status).toBe(204);
     expect((await call('GET', `/clinics/${CLINIC}/availability?service_id=${HIALURONICO}&from=${THU}&to=${THU}`)).body.slots[0].period).toBe('manha');
     expect((await call('POST', `/staff/units/${CLINIC}/closures`, { date: nextDay(7), period: 'manha', reason: 'domingo' }, admin)).status).toBe(400);
+  });
+
+  it('cada pessoa só vê a sua unidade; vendas só vê as reservas que fez', async () => {
+    const santos = await call('POST', '/staff/units', { name: 'Radiance Santos', slug: 'santos', whatsapp_e164: '+5513900001111', hours: [1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, period: 'manha', start: '10:00', end: '12:45' })) }, admin);
+    expect(santos.status).toBe(201);
+    const S = santos.body.id;
+    expect((await call('POST', '/staff/users', { name: 'Isa', email: 'isa@radiance.test', role: 'vendedor', password: 'isa-santos-1234', clinic_ids: [S] }, admin)).status).toBe(201);
+    const isa = await login('isa@radiance.test', 'isa-santos-1234');
+
+    const me = (await call('GET', '/staff/me', undefined, isa)).body;
+    expect(me.clinics.map((c: any) => c.id)).toEqual([S]);
+    expect(me).toMatchObject({ only_own_bookings: true, features: { financeiro: true } });
+    expect((await call('GET', '/staff/units', undefined, isa)).body.data.map((u: any) => u.id)).toEqual([S]);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${TUE}&clinic_id=${CLINIC}`, undefined, isa)).status).toBe(404); // Penha não é dela
+    expect((await call('GET', `/staff/units/${CLINIC}/closures?from=${TUE}&to=${TUE}`, undefined, isa)).status).toBe(404);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${TUE}`, undefined, isa)).body.clinic.id).toBe(S); // padrão = a unidade dela
+
+    // Isa reserva em Santos (padrão); admin também reserva em Santos
+    const svc = await call('POST', `/staff/services?clinic_id=${S}`, { name: 'Ácido hialurônico', category: 'injetaveis', duration_min: 30, price_cents: 29900, bookable_online: true }, admin);
+    expect(svc.status).toBe(201);
+    const slot = (await call('GET', `/staff/availability?service_id=${svc.body.id}&from=${TUE}&to=${TUE}`, undefined, isa)).body.slots[0].starts_at;
+    const mine = await call('POST', '/staff/appointments', { service_id: svc.body.id, starts_at: slot, customer: { name: 'Bruna', phone_e164: '+5513966660001' } }, isa, idem());
+    expect(mine.status).toBe(201);
+    const other = await call('POST', `/staff/appointments?clinic_id=${S}`, { service_id: svc.body.id, starts_at: slot, customer: { name: 'Carla', phone_e164: '+5513966660002' } }, admin, idem());
+    expect(other.status).toBe(201);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${TUE}`, undefined, isa)).body.data.map((a: any) => a.customer_name)).toEqual(['Bruna']);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${TUE}&clinic_id=${S}`, undefined, admin)).body.data).toHaveLength(2);
+
+    // recepção da Penha não mexe em reserva de Santos
+    expect((await call('POST', `/staff/appointments/${mine.body.id}/status`, { status: 'no_show' }, recepcao)).status).toBe(404);
+    expect((await call('GET', `/staff/agenda?from=${TUE}&to=${TUE}&clinic_id=${S}`, undefined, recepcao)).status).toBe(404);
+
+    // administrador muda as unidades de alguém; vendas não pode ficar sem unidade
+    const isaId = (await call('GET', '/staff/users', undefined, admin)).body.data.find((u: any) => u.email === 'isa@radiance.test').id;
+    expect((await call('PATCH', `/staff/users/${isaId}`, { clinic_ids: [] }, admin)).status).toBe(400);
+    expect((await call('PATCH', `/staff/users/${isaId}`, { clinic_ids: [S, CLINIC] }, admin)).body.clinic_ids).toEqual([S, CLINIC]);
+    expect((await call('GET', '/staff/me', undefined, isa)).body.clinics).toHaveLength(2); // vale na hora
   });
 
   it('administrador: desativa acesso na hora e não fica sem administrador', async () => {

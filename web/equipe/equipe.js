@@ -9,7 +9,7 @@ const mem = {
 };
 
 const s = {
-  token: mem.get('token'), me: null, aba: mem.get('aba') || 'agenda', erro: null,
+  token: mem.get('token'), me: null, aba: mem.get('aba') || 'agenda', erro: null, uniId: mem.get('uni'),
   ag: { modo: 'semana', dia: null, resp: null, sel: null, cancelados: false },
   servicos: [], pros: [], users: [], editServ: null, editUser: null,
   rv: { serviceId: '', dia: null, slots: [], slot: null, feito: null, ocupado: false },
@@ -19,7 +19,11 @@ const s = {
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const brl = (c) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const parseBRL = (t) => { const n = Number(String(t).replace(/[^\d,.-]/g, '').replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) : NaN; };
-const TZ = () => s.me?.clinics?.[0]?.timezone || 'America/Sao_Paulo';
+const TZ = () => (uni() || s.me?.clinics?.[0])?.timezone || 'America/Sao_Paulo';
+/** Unidade escolhida no menu (cada pessoa só vê as dela). */
+function uni() { const cs = s.me?.clinics || []; return cs.find((c) => c.id === s.uniId) || cs[0] || null; }
+const cq = () => (uni() ? `clinic_id=${uni().id}` : '');
+const fin = () => s.me?.features?.financeiro !== false;
 const fmt = (iso, o) => new Intl.DateTimeFormat('pt-BR', { timeZone: TZ(), ...o }).format(new Date(iso));
 const hora = (iso) => fmt(iso, { hour: '2-digit', minute: '2-digit' });
 const diaDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ() }).format(new Date(iso));
@@ -56,7 +60,7 @@ async function api(path, { method = 'GET', body, headers = {} } = {}) {
 const ABAS = [
   { id: 'agenda', nome: 'Agenda', perm: 'agenda' },
   { id: 'reservar', nome: 'Nova reserva', perm: 'reservar' },
-  { id: 'retencao', nome: 'Retenção', perm: 'agenda' },
+  { id: 'retencao', nome: 'Retenção', perm: 'agenda', fin: true },
   { id: 'procedimentos', nome: 'Procedimentos', perm: 'catalogo' },
   { id: 'unidades', nome: 'Unidades', perm: 'fechamentos' },
   { id: 'equipe', nome: 'Equipe', perm: 'equipe' },
@@ -65,11 +69,13 @@ const ABAS = [
 
 function render() {
   if (!s.me) return (app.innerHTML = telaLogin());
-  const abas = ABAS.filter((a) => !a.perm || pode(a.perm));
+  const abas = ABAS.filter((a) => (!a.perm || pode(a.perm)) && (!a.fin || fin()));
   if (!abas.some((a) => a.id === s.aba)) s.aba = abas[0].id;
   app.innerHTML = `<div class="casca">
     <nav class="lateral" aria-label="Áreas">
       <div class="logo-texto marca-lateral">${MARCA.nome}</div>
+      ${(s.me.clinics || []).length > 1 ? `<label class="campo uni-sel">Unidade<select data-uni>${s.me.clinics.map((c) => `<option value="${c.id}" ${c.id === uni()?.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>`
+        : uni() ? `<div class="uni-sel sub">${esc(uni().name)}</div>` : ''}
       ${abas.map((a) => `<button data-aba="${a.id}" ${a.id === s.aba ? 'aria-current="page"' : ''}>${a.nome}</button>`).join('')}
       <div class="quem">${esc(s.me.name)}<br>${esc(s.me.role_label)}</div>
     </nav>
@@ -95,7 +101,7 @@ async function carregarAgenda() {
   const ag = s.ag; ag.dia ||= hoje();
   const from = ag.modo === 'semana' ? semanaDe(ag.dia) : ag.dia;
   const to = ag.modo === 'semana' ? somaDias(from, 6) : ag.dia;
-  try { ag.resp = await api(`/staff/agenda?from=${from}&to=${to}`); ag.from = from; ag.to = to; } catch (e) { aviso(e.message); }
+  try { ag.resp = await api(`/staff/agenda?from=${from}&to=${to}&${cq()}`); ag.from = from; ag.to = to; } catch (e) { aviso(e.message); }
   render();
 }
 
@@ -111,7 +117,7 @@ function telaAgenda() {
   const ativos = lista.filter((a) => !['canceled', 'no_show'].includes(a.status));
   return `<div class="cabeca">
       <div><h2>${esc(titulo)}</h2>
-        <div class="sub">${ativos.length} reserva(s) · ${brl(ativos.reduce((t, a) => t + a.price_cents, 0))} em procedimentos</div></div>
+        <div class="sub">${ativos.length} reserva(s)${fin() ? ` · ${brl(ativos.reduce((t, a) => t + a.price_cents, 0))} em procedimentos` : ''}${s.me.only_own_bookings ? ' · você vê só as reservas que você fez' : ''}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <div class="grupo" role="group" aria-label="Visão">
           <button data-modo="semana" aria-pressed="${ag.modo === 'semana'}">Semana</button><button data-modo="dia" aria-pressed="${ag.modo === 'dia'}">Dia</button></div>
@@ -128,7 +134,7 @@ function itemHtml(a) {
   return `<button class="item ${a.status}" data-ver="${a.id}">
     <span class="h">${hora(a.starts_at)} · ${esc(a.customer_name)}</span>
     <span>${esc(a.service_name)}</span>
-    <span class="sub">${a.status !== 'confirmed' ? STATUS[a.status] : 'Confirmada'}${a.payment_at_clinic ? ' · paga na clínica' : ''}</span>
+    <span class="sub">${a.status !== 'confirmed' ? STATUS[a.status] : 'Confirmada'}${fin() && a.payment_at_clinic ? ' · paga na clínica' : ''}</span>
   </button>`;
 }
 
@@ -167,7 +173,7 @@ function diaPorBlocos(lista) {
       const rot = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
       if (!doBloco.length && !fechado(m)) { linhas.push(`<div class="bloco-linha vazio-b"><span class="hb">${rot}</span><span class="sub">${capU} vaga(s)</span></div>`); continue; }
       linhas.push(`<div class="bloco-linha"><span class="hb">${rot}</span><div class="bloco-itens">${fechado(m) ? '<span class="st canceled">Fechado</span>' : ''}
-        ${doBloco.map((a) => `<button class="item ${a.status}" data-ver="${a.id}"><span class="h">${ordem.has(a.id) ? `${ordem.get(a.id)}º · ` : ''}${esc(a.customer_name)}</span><span>${esc(a.service_name)}</span><span class="sub">${a.checked_in_at ? 'chegou ' + hora(a.checked_in_at) : STATUS[a.status]}${a.payment_at_clinic ? ' · paga na clínica' : ''}</span></button>`).join('')}
+        ${doBloco.map((a) => `<button class="item ${a.status}" data-ver="${a.id}"><span class="h">${ordem.has(a.id) ? `${ordem.get(a.id)}º · ` : ''}${esc(a.customer_name)}</span><span>${esc(a.service_name)}</span><span class="sub">${a.checked_in_at ? 'chegou ' + hora(a.checked_in_at) : STATUS[a.status]}${fin() && a.payment_at_clinic ? ' · paga na clínica' : ''}</span></button>`).join('')}
         <span class="sub">${ocupam}/${capU}</span></div></div>`);
     }
     return `<section class="cartao" style="padding:0"><header style="padding:10px 14px;border-bottom:1px solid var(--linha)"><b>${NOMES[t.period]}</b> <span class="sub">${t.start}–${t.end}</span></header>${linhas.join('')}</section>`;
@@ -198,10 +204,10 @@ function gaveta() {
       ${a.beneficiary_name ? `<div><span>Presente para</span><span>${esc(a.beneficiary_name)} · ${esc(telBonito(a.beneficiary_phone_e164))}</span></div>` : ''}
       <div><span>WhatsApp</span><span><a href="https://wa.me/${esc(a.customer_phone.replace('+', ''))}" target="_blank" rel="noopener">${esc(telBonito(a.customer_phone))}</a></span></div>
       ${a.customer_email ? `<div><span>E-mail</span><span>${esc(a.customer_email)}</span></div>` : ''}
-      <div><span>Valor</span><span>${brl(a.price_cents)}${a.discount_cents ? ` <span class="sub">(tabela ${brl(a.list_price_cents)}, desconto ${brl(a.discount_cents)} por ${esc(a.discount_by || '—')}: ${esc(a.discount_reason || '')})</span>` : ''}</span></div>
-      ${a.paid_cents && a.paid_cents !== a.price_cents && !a.payment_at_clinic ? `<div><span>Pago no Pix</span><span>${brl(a.paid_cents)}</span></div>` : ''}
+      ${!fin() ? '' : `<div><span>Valor</span><span>${brl(a.price_cents)}${a.discount_cents ? ` <span class="sub">(tabela ${brl(a.list_price_cents)}, desconto ${brl(a.discount_cents)} por ${esc(a.discount_by || '—')}: ${esc(a.discount_reason || '')})</span>` : ''}</span></div>`}
+      ${fin() && a.paid_cents && a.paid_cents !== a.price_cents && !a.payment_at_clinic ? `<div><span>Pago no Pix</span><span>${brl(a.paid_cents)}</span></div>` : ''}
       ${(a.removed_items || []).map((i) => `<div><span>Retirado</span><span>${esc(i.name)} · ${brl(i.value_cents)} · ${{ estorno: 'estorno no Pix', credito: 'virou crédito', sem_valor: 'abatido do valor' }[i.outcome]} · ${esc(i.by || '')} (${esc(i.reason || '')})</span></div>`).join('')}
-      <div><span>Pagamento</span><span>${esc(pag)}</span></div>
+      ${fin() ? `<div><span>Pagamento</span><span>${esc(pag)}</span></div>` : ''}
       <div><span>Origem</span><span>${a.booked_by ? 'Equipe · ' + esc(a.booked_by) : 'Site'}</span></div>
       ${a.notes ? `<div><span>Observação</span><span>${esc(a.notes)}</span></div>` : ''}
       ${a.credit_used_cents ? `<div><span>Crédito usado</span><span>${brl(a.credit_used_cents)}</span></div>` : ''}
@@ -209,15 +215,15 @@ function gaveta() {
       ${a.last_contact ? `<div><span>Último contato</span><span>${RESULTADOS[a.last_contact.outcome]} · ${esc(MOTIVOS[a.last_contact.reason])} · ${esc(a.last_contact.by)}</span></div>` : ''}
     </div>
     ${acoes.length ? `<div class="acoes">${acoes.join('')}</div>` : ''}
-    ${pode('remover_item') && a.status === 'confirmed' && (a.items || []).length > 1 ? painelRetirar(a) : ''}
-    ${opera && a.status === 'confirmed' ? painelRetencao(a) : ''}
+    ${fin() && pode('remover_item') && a.status === 'confirmed' && (a.items || []).length > 1 ? painelRetirar(a) : ''}
+    ${fin() && opera && a.status === 'confirmed' ? painelRetencao(a) : ''}
 
   </div></div>`;
 }
 
 async function carregarProfs() {
   s.profs = [];
-  try { s.profs = (await api('/staff/professionals')).data; render(); } catch { /* opcional */ }
+  try { s.profs = (await api(`/staff/professionals?${cq()}`)).data; render(); } catch { /* opcional */ }
 }
 
 // ---------------------------------------------------------------- retirar procedimento (gerente+)
@@ -275,7 +281,7 @@ async function buscarRemarcacao() {
 // ---------------------------------------------------------------- relatório de retenção
 async function carregarRetencao() {
   const to = hoje(), from = somaDias(to, -(s.rt?.dias || 30));
-  try { s.rt = { ...(s.rt || { dias: 30 }), resp: await api(`/staff/retention?from=${from}&to=${to}`) }; } catch (e) { aviso(e.message); s.rt = { dias: 30, resp: { by_outcome: [], by_reason: [], by_staff: [], recent: [] } }; }
+  try { s.rt = { ...(s.rt || { dias: 30 }), resp: await api(`/staff/retention?from=${from}&to=${to}&${cq()}`) }; } catch (e) { aviso(e.message); s.rt = { dias: 30, resp: { by_outcome: [], by_reason: [], by_staff: [], recent: [] } }; }
   render();
 }
 function telaRetencao() {
@@ -303,14 +309,14 @@ function telaRetencao() {
 // ---------------------------------------------------------------- nova reserva
 async function garantirCatalogo() {
   if (s.servicos.length) return;
-  s.servicos = (await api('/staff/services')).data;
+  s.servicos = (await api(`/staff/services?${cq()}`)).data;
 }
 async function buscarSlots() {
   const rv = s.rv; rv.slot = null; rv.slots = [];
   if (!rv.serviceId) return render();
   rv.dia ||= hoje(); rv.ocupado = true; render();
   try {
-    const r = await api(`/staff/availability?service_id=${rv.serviceId}&from=${rv.dia}&to=${rv.dia}`);
+    const r = await api(`/staff/availability?service_id=${rv.serviceId}&from=${rv.dia}&to=${rv.dia}&${cq()}`);
     rv.slots = r.slots;
   } catch (e) { aviso(e.message); }
   rv.ocupado = false; render();
@@ -327,15 +333,15 @@ function telaReservar() {
       <h2>${esc(a.customer_name)}</h2>
       <div class="linhas"><div><span>Quando</span><span>${cap(fmt(a.starts_at, { weekday: 'long', day: 'numeric', month: 'long' }))} · ${hora(a.starts_at)}</span></div>
       <div><span>Procedimento</span><span>${esc(a.service_name)}</span></div>
-      <div><span>Valor</span><span>${brl(a.price_cents)} · paga na clínica${a.discount_cents ? ` (desconto de ${brl(a.discount_cents)})` : ''}</span></div></div>
+      <div${fin() ? '' : ' hidden'}><span>Valor</span><span>${brl(a.price_cents)} · paga na clínica${a.discount_cents ? ` (desconto de ${brl(a.discount_cents)})` : ''}</span></div></div>
       <div class="acoes"><button class="btn" data-acao="nova-reserva">Fazer outra reserva</button>${pode('agenda') ? '<button class="btn sec" data-aba="agenda">Ver na agenda</button>' : ''}</div></div>`;
   }
   const dias = [...Array(21)].map((_, i) => somaDias(hoje(), i));
-  return `<div><h2>Nova reserva sem pagamento online</h2><div class="sub">Entra confirmada na agenda, com pagamento na clínica. O horário some do site na hora.</div></div>
+  return `<div><h2>${fin() ? 'Nova reserva sem pagamento online' : 'Nova reserva'}</h2><div class="sub">${fin() ? 'Entra confirmada na agenda, com pagamento na clínica. O horário some do site na hora.' : `Entra confirmada na agenda de ${esc(uni()?.name || 'sua unidade')} e ocupa a vaga do horário na hora.`}</div></div>
   <div class="duas">
     <section class="cartao" style="display:grid;gap:14px">
       <div class="grade">
-        <label class="campo">Procedimento<select data-rv="serviceId"><option value="">Escolha…</option>${s.servicos.map((x) => `<option value="${x.id}" ${x.id === rv.serviceId ? 'selected' : ''}>${esc(x.name)} · ${brl(x.price_cents)}/${esc(x.unit_label || 'ml')}</option>`).join('')}</select></label>
+        <label class="campo">Procedimento<select data-rv="serviceId"><option value="">Escolha…</option>${s.servicos.map((x) => `<option value="${x.id}" ${x.id === rv.serviceId ? 'selected' : ''}>${esc(x.name)}${fin() ? ` · ${brl(x.price_cents)}/` : ''}${fin() ? esc(x.unit_label || 'ml') : ''}</option>`).join('')}</select></label>
         ${serv && serv.max_qty > serv.min_qty ? `<label class="campo">Quantidade<select data-rv="qtd">${Array.from({ length: serv.max_qty - serv.min_qty + 1 }, (_, k) => serv.min_qty + k).map((q) => `<option value="${q}" ${q === (rv.qtd || serv.min_qty) ? 'selected' : ''}>${q} ${esc(serv.unit_label)} · ${brl(serv.price_cents * q)}</option>`).join('')}</select></label>` : ''}
         <label class="campo">Data<select data-rv="dia">${dias.map((d) => `<option value="${d}" ${d === rv.dia ? 'selected' : ''}>${rotuloDia(d, { weekday: 'short', day: 'numeric', month: 'short' })}</option>`).join('')}</select></label>
       </div>
@@ -349,8 +355,8 @@ function telaReservar() {
       <label class="campo">Nome<input type="text" name="name" required autocomplete="off"></label>
       <label class="campo">WhatsApp<input type="tel" name="phone" placeholder="(11) 98765-4321" required inputmode="numeric"></label>
       <label class="campo">E-mail <span class="sub">(opcional)</span><input type="email" name="email"></label>
-      ${rv.creditos?.length ? `<label class="campo">Crédito da cliente<select name="credit_id"><option value="">Não usar crédito</option>${rv.creditos.map((c) => `<option value="${c.id}">Usar ${brl(c.amount_cents)} (${esc(c.origin_service)}, de ${fmt(c.created_at, { day: '2-digit', month: '2-digit' })})</option>`).join('')}</select></label>` : ''}
-      ${campoDesconto(serv ? serv.price_cents * (rv.qtd || serv.min_qty) : 0)}
+      ${fin() && rv.creditos?.length ? `<label class="campo">Crédito da cliente<select name="credit_id"><option value="">Não usar crédito</option>${rv.creditos.map((c) => `<option value="${c.id}">Usar ${brl(c.amount_cents)} (${esc(c.origin_service)}, de ${fmt(c.created_at, { day: '2-digit', month: '2-digit' })})</option>`).join('')}</select></label>` : ''}
+      ${fin() ? campoDesconto(serv ? serv.price_cents * (rv.qtd || serv.min_qty) : 0) : ''}
       <label class="campo">Observação <span class="sub">(opcional)</span><textarea name="notes" maxlength="500" placeholder="Ex.: fechou pelo Instagram, paga no cartão na clínica"></textarea></label>
       <label class="check"><input type="checkbox" name="consent" required> A cliente autorizou o uso dos dados para o atendimento</label>
       <button class="btn" type="submit" ${rv.slot ? '' : 'disabled'}>${rv.slot ? `Confirmar · ${hora(rv.slot.starts_at)}` : 'Escolha um horário'}</button>
@@ -515,6 +521,7 @@ function formUnidade(u) {
 
 // ---------------------------------------------------------------- equipe
 function telaEquipe() {
+  if (!s.todasUnis && !s.carregandoUnis) { s.carregandoUnis = true; api('/staff/units').then((r) => { s.todasUnis = r.data; render(); }).catch(() => {}); }
   if (!s.users.length) { api('/staff/users').then((r) => { s.users = r.data; render(); }).catch((e) => aviso(e.message)); return '<p class="vazio">Carregando…</p>'; }
   const quando = (d) => (d ? fmt(d, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'nunca');
   return `<div class="cabeca"><div><h2>Equipe</h2><div class="sub">Cada pessoa entra com o próprio e-mail. O papel define o que ela vê.</div></div>
@@ -523,16 +530,29 @@ function telaEquipe() {
       <label class="campo">Nome<input type="text" name="name" required></label><label class="campo">E-mail<input type="email" name="email" required></label>
       <label class="campo">Papel<select name="role">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === 'vendedor' ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="campo">Senha inicial<input type="text" name="password" minlength="10" required autocomplete="off" placeholder="mín. 10 caracteres"></label></div>
+      ${escolhaUnidades('novo', [])}
       <div class="sub">Passe a senha para a pessoa por um canal seguro e peça para trocar em “Minha conta”.</div>
       <div class="acoes"><button class="btn" type="submit">Criar acesso</button><button class="btn sec" type="button" data-user="">Cancelar</button></div></form>` : ''}
-    <div class="cartao" style="font-size:13px"><b>O que cada papel vê</b> · Administrador: tudo · Gerente: agenda e procedimentos · Vendas: nova reserva e agenda · Recepção: agenda (check-in, falta, cancelamento) e nova reserva</div>
-    <table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th class="opc">Último acesso</th><th></th></tr></thead><tbody>
+    <div class="cartao" style="font-size:13px"><b>O que cada papel vê</b> · Administrador: tudo · Gerente: agenda e procedimentos · Vendas: nova reserva e só as reservas que ela fez, na unidade dela · Recepção: agenda da unidade (check-in, falta, cancelamento) e nova reserva</div>
+    <table class="tabela"><thead><tr><th>Pessoa</th><th>Papel</th><th>Unidades</th><th class="opc">Último acesso</th><th></th></tr></thead><tbody>
     ${s.users.map((u) => `<tr style="${u.active ? '' : 'opacity:.5'}"><td><b>${esc(u.name)}</b><div class="sub">${esc(u.email)}</div></td>
       <td><select data-papel="${u.id}" aria-label="Papel de ${esc(u.name)}" ${u.active ? '' : 'disabled'}>${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === u.role ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td>${s.editUnis === u.id ? `<form id="f-unis" data-id="${u.id}">${escolhaUnidades(u.id, u.clinic_ids || [])}<div class="acoes"><button class="btn mini" type="submit">Salvar</button><button class="btn sec mini" type="button" data-unis="">Cancelar</button></div></form>`
+        : `${(u.clinic_ids || []).length ? u.clinic_ids.map((id) => esc(nomeUnidade(id))).join(', ') : 'Todas'} <button class="btn link mini" data-unis="${u.id}" ${u.active ? '' : 'disabled'}>Alterar</button>`}</td>
       <td class="opc">${quando(u.last_login_at)}</td>
       <td class="num"><button class="btn sec mini" data-senha="${u.id}">Nova senha</button> <button class="btn ${u.active ? 'perigo' : 'sec'} mini" data-ativo="${u.id}">${u.active ? 'Desativar' : 'Reativar'}</button></td></tr>`).join('')}
     </tbody></table>`;
 }
+
+/** Unidade criada, editada ou arquivada: atualiza o seletor do menu e a lista da equipe. */
+async function recarregarUnidades() { s.todasUnis = null; s.carregandoUnis = false; try { s.me = await api('/staff/me'); } catch { /* segue */ } }
+function nomeUnidade(id) { return s.todasUnis ? s.todasUnis.find((c) => c.id === id)?.name || 'unidade removida' : '…'; }
+function escolhaUnidades(chave, marcadas) {
+  if (!s.todasUnis) return '<span class="sub">Carregando unidades…</span>';
+  return `<fieldset class="campo" style="border:0;padding:0;margin:0"><legend>Unidades <span class="sub">(nenhuma marcada = todas; vendas e recepção precisam de uma)</span></legend>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">${s.todasUnis.map((c) => `<label class="check"><input type="checkbox" name="uni_${chave}" value="${c.id}" ${marcadas.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div></fieldset>`;
+}
+const unidadesMarcadas = (form, chave) => [...form.querySelectorAll(`input[name="uni_${chave}"]:checked`)].map((i) => i.value);
 
 // ---------------------------------------------------------------- conta
 function telaConta() {
@@ -591,7 +611,7 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.un === 'cancelar') { s.un.editar = null; return render(); }
   if (b.dataset.un === 'arquivar') {
     if (!confirm('Remover esta unidade? Ela sai do site. Só é possível sem reservas futuras.')) return;
-    try { await api(`/staff/units/${s.un.sel}`, { method: 'DELETE' }); aviso('Unidade removida.'); s.un.sel = null; return carregarUnidades(); } catch (e) { aviso(e.message); }
+    try { await api(`/staff/units/${s.un.sel}`, { method: 'DELETE' }); aviso('Unidade removida.'); s.un.sel = null; await recarregarUnidades(); return carregarUnidades(); } catch (e) { aviso(e.message); }
     return;
   }
   if (b.dataset.reabrir) {
@@ -626,6 +646,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (b.dataset.user !== undefined) { s.editUser = b.dataset.user || null; return render(); }
+  if (b.dataset.unis !== undefined) { s.editUnis = b.dataset.unis || null; return render(); }
   if (b.dataset.senha) {
     const pw = prompt('Nova senha para esta pessoa (mínimo 10 caracteres):'); if (!pw) return;
     try { await api(`/staff/users/${b.dataset.senha}`, { method: 'PATCH', body: { password: pw } }); aviso('Senha trocada. Passe para a pessoa por um canal seguro.'); } catch (e) { aviso(e.message); }
@@ -656,6 +677,13 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
   if (t.dataset.acao === 'cancelados') { s.ag.cancelados = t.checked; return render(); }
+  if (t.dataset.uni !== undefined) {
+    // Troca de unidade: tudo que é da unidade é recarregado.
+    s.uniId = t.value; mem.set('uni', t.value);
+    s.ag.resp = null; s.ag.sel = null; s.servicos = []; s.profs = null; s.rt = null; s.editServ = null;
+    s.rv = { serviceId: '', dia: null, slots: [], slot: null, feito: null, ocupado: false };
+    return render();
+  }
   if (t.dataset.retcampo) {
     const k = t.dataset.retcampo; s.ret[k] = t.value;
     if (k === 'day') return buscarRemarcacao();
@@ -699,7 +727,7 @@ document.addEventListener('submit', async (ev) => {
       if (!Number.isFinite(desc) || desc < 0) throw new Error('Desconto inválido.');
       if (desc > 0 && (d.discount_reason || '').trim().length < 3) throw new Error('Informe o motivo do desconto.');
       if (!d.consent) throw new Error('Confirme a autorização de uso dos dados.');
-      const r = await api('/staff/appointments', { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
+      const r = await api(`/staff/appointments?${cq()}`, { method: 'POST', headers: { 'idempotency-key': uuid() }, body: {
         service_id: s.rv.serviceId, quantity: Number(s.rv.qtd) || undefined, starts_at: s.rv.slot.starts_at,
         customer: { name: d.name.trim(), phone_e164: phone, email: d.email.trim() || undefined },
         discount: desc > 0 ? { cents: desc, reason: d.discount_reason.trim() } : undefined, notes: d.notes.trim() || undefined, credit_id: d.credit_id || undefined,
@@ -717,7 +745,7 @@ document.addEventListener('submit', async (ev) => {
         objectives: (d.objectives || '').split(',').map((o) => o.trim()).filter((o) => o.length >= 2) };
       if (body.max_qty < body.min_qty) throw new Error('A quantidade máxima precisa ser maior ou igual à mínima.');
       const novo = s.editServ === 'novo';
-      const r = await api(novo ? '/staff/services' : `/staff/services/${s.editServ}`, { method: novo ? 'POST' : 'PATCH', body });
+      const r = await api(novo ? `/staff/services?${cq()}` : `/staff/services/${s.editServ}`, { method: novo ? 'POST' : 'PATCH', body });
       s.servicos = novo ? [...s.servicos, r].sort((a, b) => a.name.localeCompare(b.name)) : s.servicos.map((x) => (x.id === r.id ? r : x));
       s.editServ = null; aviso(novo ? 'Procedimento criado.' : 'Procedimento atualizado.'); return render();
     }
@@ -747,11 +775,16 @@ document.addEventListener('submit', async (ev) => {
         min_lead_minutes: Number(d.min_lead_minutes), booking_horizon_days: Number(d.booking_horizon_days), rt_name: d.rt_name.trim() || null, rt_registry: d.rt_registry.trim() || null, active: !!d.active, hours };
       const nova = s.un.editar === 'nova';
       const r = await api(nova ? '/staff/units' : `/staff/units/${s.un.sel}`, { method: nova ? 'POST' : 'PATCH', body });
-      aviso(nova ? 'Unidade criada.' : 'Unidade atualizada.'); s.un.sel = r.id; s.ag.resp = null; return carregarUnidades();
+      aviso(nova ? 'Unidade criada.' : 'Unidade atualizada.'); s.un.sel = r.id; s.ag.resp = null; await recarregarUnidades(); return carregarUnidades();
     }
     if (f.id === 'f-user') {
-      const r = await api('/staff/users', { method: 'POST', body: { name: d.name.trim(), email: d.email.trim(), role: d.role, password: d.password } });
+      const r = await api('/staff/users', { method: 'POST', body: { name: d.name.trim(), email: d.email.trim(), role: d.role, password: d.password, clinic_ids: unidadesMarcadas(f, 'novo') } });
       s.users.push(r); s.editUser = null; aviso(`Acesso criado para ${r.name}.`); return render();
+    }
+    if (f.id === 'f-unis') {
+      const id = f.dataset.id;
+      const r = await api(`/staff/users/${id}`, { method: 'PATCH', body: { clinic_ids: unidadesMarcadas(f, id) } });
+      s.users = s.users.map((u) => (u.id === id ? r : u)); s.editUnis = null; aviso('Unidades atualizadas.'); return render();
     }
     if (f.id === 'f-senha') {
       await api('/staff/me/password', { method: 'POST', body: d }); f.reset(); aviso('Senha trocada.');

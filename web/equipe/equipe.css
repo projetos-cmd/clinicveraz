@@ -118,3 +118,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--acao); bord
 .bloco-linha.vazio-b { opacity: .55; padding: 4px 14px; }
 .bloco-itens { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .bloco-itens .item { min-width: 180px; }
+
+/* seletor de unidade no menu */
+.uni-sel { margin: 0 6px 14px; color: var(--claro); font-size: 13px; }
+.uni-sel select { width: 100%; margin-top: 4px; }
+.uni-sel select { color: var(--texto); background: var(--branco); }

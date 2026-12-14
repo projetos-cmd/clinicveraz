@@ -32,6 +32,16 @@ Parameters:
     Type: String
     Default: projetos@stageag.com
     Description: E-mail do primeiro administrador do painel da equipe.
+  PublicSite:
+    Type: String
+    AllowedValues: ["on", "off"]
+    Default: "off"
+    Description: Site da cliente (off = uso só interno; todo endereço leva ao painel da equipe).
+  Financeiro:
+    Type: String
+    AllowedValues: ["on", "off"]
+    Default: "off"
+    Description: Valores, descontos, pagamento e retenção no painel (off = só agenda, procedimento e unidade).
 
 Conditions:
   IsProd: !Equals [!Ref Env, production]
@@ -239,6 +249,8 @@ Resources:
             - { Name: OTP_DEMO, Value: !If [IsProd, "false", "true"] }
             - { Name: PAYMENT_PROVIDER, Value: !If [HasMp, !Ref PaymentProvider, fake] }
             - { Name: ADMIN_EMAIL, Value: !Ref AdminEmail }
+            - { Name: PUBLIC_SITE, Value: !Ref PublicSite }
+            - { Name: FINANCEIRO, Value: !Ref Financeiro }
           Secrets:
             - Name: DB_PASSWORD
               ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::"

@@ -63,7 +63,14 @@ export interface StaffUser {
   name: string;
   email: string;
   role: StaffRole;
+  /** Unidades que a pessoa enxerga; vazio = todas. */
+  clinic_ids: string[];
 }
+
+/** A pessoa pode ver/operar esta unidade? */
+export const seesClinic = (u: StaffUser, clinicId: string) => !u.clinic_ids?.length || u.clinic_ids.includes(clinicId);
+/** Vendas enxerga só as reservas que ela mesma fez. */
+export const onlyOwnBookings = (u: StaffUser) => u.role === 'vendedor';
 
 const REQUIRE = 'staff:permission';
 /** Exige login da equipe; com permissão, exige também o papel certo. */
@@ -83,7 +90,7 @@ export class StaffGuard implements CanActivate {
     if (!claims || claims.typ !== 'staff') throw new ProblemException(HttpStatus.UNAUTHORIZED, 'unauthorized', 'Entre de novo no painel');
     // Consulta a cada pedido: desativar alguém ou trocar o papel vale na hora.
     const u = (
-      await this.db.query<StaffUser & { active: boolean }>(`SELECT id, organization_id, name, email, role, active FROM staff_user WHERE id = $1`, [claims.sub])
+      await this.db.query<StaffUser & { active: boolean }>(`SELECT id, organization_id, name, email, role, active, clinic_ids FROM staff_user WHERE id = $1`, [claims.sub])
     )[0];
     if (!u || !u.active) throw new ProblemException(HttpStatus.UNAUTHORIZED, 'unauthorized', 'Acesso desativado');
     const need = this.reflector.getAllAndOverride<Permission | null>(REQUIRE, [ctx.getHandler(), ctx.getClass()]);
