@@ -55,7 +55,7 @@ Parameters:
     Default: ""
     Description: Nome publico do servidor (ec2-...compute.amazonaws.com). A publicacao preenche.
   AmiId:
-    Type: String
+    Type: AWS::EC2::Image::Id
     Description: Amazon Linux 2023 arm64. Fixada na criacao para o servidor nunca ser trocado sem querer.
   InstanceType:
     Type: String
